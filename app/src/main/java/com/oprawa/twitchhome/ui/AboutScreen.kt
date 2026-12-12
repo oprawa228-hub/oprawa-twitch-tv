@@ -1,7 +1,7 @@
 package com.oprawa.twitchhome.ui
 
 import androidx.activity.compose.BackHandler
-
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -18,6 +18,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -28,7 +29,7 @@ import androidx.compose.ui.unit.sp
 
 import androidx.tv.material3.Text
 import com.oprawa.twitchhome.BuildConfig
-
+import com.oprawa.twitchhome.R
 
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -43,9 +44,15 @@ private enum class LicenseDocument(val title: String, val asset: String) {
 @Composable
 fun AuthorScreen(onBack: () -> Unit) {
     var document by remember { mutableStateOf<LicenseDocument?>(null) }
-    var lastDocument by remember { mutableStateOf(LicenseDocument.Notices) }
+    var lastDocument by remember { mutableStateOf<LicenseDocument?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    val updateFocus = remember { FocusRequester() }
     val noticesFocus = remember { FocusRequester() }
     val licenseFocus = remember { FocusRequester() }
+    if (checking) {
+        ReleaseScreen { checking = false }
+        return
+    }
     val opened = document
     BackHandler { if (opened != null) document = null else onBack() }
     if (opened != null) {
@@ -67,6 +74,7 @@ fun AuthorScreen(onBack: () -> Unit) {
     } else {
         LaunchedEffect(Unit) {
             when (lastDocument) {
+                null -> updateFocus.requestFocus()
                 LicenseDocument.Notices -> noticesFocus.requestFocus()
                 LicenseDocument.License -> licenseFocus.requestFocus()
             }
@@ -77,13 +85,8 @@ fun AuthorScreen(onBack: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier.size(84.dp).background(TvColors.Accent.copy(alpha = .20f), TvShapes.Panel)
-                        .border(1.dp, TvColors.Accent.copy(alpha = .55f), TvShapes.Panel),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("O", color = TvColors.Focus, fontSize = 44.sp, fontWeight = FontWeight.Bold)
-                }
+                Image(painterResource(R.drawable.ic_launcher_glitch), null,
+                    Modifier.size(84.dp).background(TvColors.Accent, TvShapes.Panel))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Twitch · Oprawa TV", color = TvColors.Link, fontSize = 16.sp)
                     Text("Версия ${BuildConfig.VERSION_NAME}", color = TvColors.Text, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
@@ -91,6 +94,10 @@ fun AuthorScreen(onBack: () -> Unit) {
                         color = TvColors.Muted, fontSize = 18.sp)
                 }
             }
+            TvAction("Проверить обновления", {
+                lastDocument = null
+                checking = true
+            }, Modifier.focusRequester(updateFocus))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvAction(LicenseDocument.Notices.title, {
                     lastDocument = LicenseDocument.Notices

@@ -85,7 +85,7 @@ class SidebarNavigationTest {
         assertEquals("body1", fixture.details.value)
     }
 
-    @Test fun homeShelvesReturnToTheLastFocusedRecordingAfterRailEntry() = withSidebar { fixture ->
+    private fun focusStartedRecording() {
         focus("Главная")
         device.pressDPadRight()
         assertFocused("Смотреть эфир · Body card")
@@ -96,6 +96,10 @@ class SidebarNavigationTest {
         device.pressDPadDown()
         assertFocused("Тестовая запись,", prefix = true)
         assertTrue(device.hasObject(By.text("Продолжить просмотр")))
+    }
+
+    @Test fun homeShelvesReturnToTheLastFocusedRecordingAfterRailEntry() = withSidebar { fixture ->
+        focusStartedRecording()
         device.pressDPadLeft()
         assertFocused("Главная")
         device.pressDPadRight()
@@ -106,8 +110,34 @@ class SidebarNavigationTest {
         device.pressDPadRight()
         assertFocused("Все · Продолжить просмотр")
         device.pressDPadCenter()
+        assertTrue(device.awaitNode(By.text("Каталог continue"), 3_000))
+        assertFocused("Body card,", prefix = true)
+    }
+
+    @Test fun allRecordingsStillOpensTheRegularArchive() = withSidebar { _ ->
+        focusStartedRecording()
+        device.pressDPadDown()
+        assertFocused("Новая запись,", prefix = true)
+        device.pressDPadRight()
+        assertFocused("Все · Записи")
+        device.pressDPadCenter()
         assertTrue(device.awaitNode(By.text("Каталог recordings"), 3_000))
         assertFocused("Body card,", prefix = true)
+    }
+
+    @Test fun longOkOnRecordingOnlyOpensOptionsAndShortOkOnlyPlays() = withSidebar { fixture ->
+        focusStartedRecording()
+        device.executeShellCommand("input keyevent --longpress KEYCODE_DPAD_CENTER")
+        instrumentation.waitForIdleSync()
+        assertEquals("record", fixture.details.value)
+        assertEquals(1, fixture.longActions.get())
+        assertEquals(0, fixture.shortActions.get())
+        assertFocused("Тестовая запись,", prefix = true)
+        device.pressDPadCenter()
+        instrumentation.waitForIdleSync()
+        assertEquals("record", fixture.played.value)
+        assertEquals(1, fixture.shortActions.get())
+        assertEquals(1, fixture.longActions.get())
     }
 
     @Test fun leftFromLowerCatalogRowReturnsToItsSection() = withSidebar { _ ->
@@ -160,6 +190,19 @@ class SidebarNavigationTest {
         assertTrue("A transient focus loss discarded the original catalog",
             device.awaitNode(By.text("Каталог streams"), 5_000))
         assertTrue(device.awaitNode(By.focused(true).descStartsWith("Body card,"), 5_000))
+    }
+
+    @Test fun favoriteOfflineChannelComesFirstAndOpensDetailsWithoutPlayback() = withSidebar { fixture ->
+        instrumentation.runOnMainSync {
+            fixture.following.value = fixture.following.value.copy(favoriteIds = setOf("offline"))
+        }
+        device.pressDPadLeft()
+        assertFocused("Рекомендации")
+        device.pressDPadDown()
+        assertFocused("Offline, офлайн")
+        device.pressDPadCenter()
+        assertTrue(device.awaitNode(By.text("Открыт канал offline"), 3_000))
+        assertEquals(0, fixture.shortActions.get())
     }
 
     @Test fun quickChannelOkAndLongOkHaveSeparateActions() = withSidebar { fixture ->
@@ -242,16 +285,23 @@ class SidebarNavigationTest {
                                     CatalogScreen(title = "Каталог $route", channels = if (home) homeCards else bodyCards,
                                         home = home, homeFollowing = fixture.following.value.channels,
                                         categories = if (home) listOf(Category("one", "Тестовая категория", "")) else emptyList(),
-                                        videos = if (home) listOf(Video("record", "Тестовая запись", "", 120, "vod", "body")) else emptyList(),
+                                        videos = if (home) listOf(
+                                            Video("record", "Тестовая запись", "", 120, "vod", "body"),
+                                            Video("fresh", "Новая запись", "", 180, "vod", "body"),
+                                        ) else emptyList(),
                                         historyKeys = setOf("record"), playbackPositions = mapOf("record" to 60_000L),
                                         onHomeFollowing = { route = "following" },
+                                        onHomeContinue = { route = "continue" },
                                         onHomeRecords = { route = "recordings" },
                                         busy = false, error = null, selectedKey = selections[route],
                                         onFocused = { selections[route] = it }, revision = generation,
                                         allowFocusRestore = !railOwnsFocus || !userNavigated,
                                         onChannel = { fixture.shortActions.incrementAndGet(); fixture.played.value = it.id },
                                         onChannelDetails = { fixture.longActions.incrementAndGet(); fixture.details.value = it.id },
-                                        onCategory = {}, onVideo = { fixture.played.value = it.id }, onRetry = {})
+                                        onCategory = {},
+                                        onVideo = { fixture.shortActions.incrementAndGet(); fixture.played.value = it.id },
+                                        onVideoOptions = { fixture.longActions.incrementAndGet(); fixture.details.value = it.id },
+                                        onRetry = {})
                                 }
                             }
                         }

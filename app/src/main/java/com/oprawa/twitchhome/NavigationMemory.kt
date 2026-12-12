@@ -13,6 +13,7 @@ import com.oprawa.twitchhome.ui.SearchFilter
 internal data class Route(val kind: String, val value: String = "", val title: String = "", val categoryArt: String = "") {
     val key get() = "$kind:$value"
     val railSection get() = when (kind) {
+        "library" -> "recordings"
         "home", "search", "following", "recordings", "categories", "streams" -> kind
         else -> null
     }
@@ -43,7 +44,6 @@ internal class NavigationMemory {
     val aboutOpen = mutableStateOf(false)
     val exitOpen = mutableStateOf(false)
     val query = mutableStateOf("")
-    val lastSubmittedSearch = mutableStateOf("")
     val searchFilter = mutableStateOf(SearchFilter.All)
 }
 

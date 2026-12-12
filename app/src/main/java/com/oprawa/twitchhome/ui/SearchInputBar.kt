@@ -61,6 +61,7 @@ internal fun SearchHeader(
     onFilterChange: (SearchFilter) -> Unit,
     onFilterFocus: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    landingFocus: FocusRequester? = null,
 ) {
     val filterFocus = remember { SearchFilter.entries.associateWith { FocusRequester() } }
     val selectedFocus = filterFocus.getValue(filter)
@@ -75,7 +76,10 @@ internal fun SearchHeader(
                 val active = filter == type
                 Button(onClick = { onFilterChange(type) },
                     modifier = Modifier.focusRequester(filterFocus.getValue(type))
-                        .focusProperties { up = fieldFocus }
+                        .focusProperties {
+                            up = fieldFocus
+                            if (landingFocus != null) down = landingFocus
+                        }
                         .semantics { selected = active },
                     shape = ButtonDefaults.shape(shape = CircleShape),
                     contentPadding = PaddingValues(horizontal = 17.dp, vertical = 8.dp),
@@ -136,6 +140,10 @@ private fun SearchInputBar(
                 .semantics { contentDescription = hint }
                 .onPreviewKeyEvent {
                     val event = it.nativeKeyEvent
+                    if (!imeVisible && event.keyCode == KeyEvent.KEYCODE_ENTER && textField.text.isNotBlank()) {
+                        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) submit()
+                        return@onPreviewKeyEvent true
+                    }
                     if (!imeVisible && (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER)) {
                         if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
                             if (editing) keyboard?.show() else editing = true

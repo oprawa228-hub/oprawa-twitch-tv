@@ -5,6 +5,8 @@ import android.view.ViewConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,6 +81,8 @@ private data class CatalogEntry(
     val kind: CatalogKind = CatalogKind.Channel,
     val typeLabel: String = "",
     val avatar: String = "",
+    val favorite: Boolean = false,
+    val progress: Float = 0f,
 )
 
 /** Production content only. The host owns navigation and stores selectedKey per route. */
@@ -125,6 +129,17 @@ fun CatalogScreen(
     playbackPositions: Map<String, Long> = emptyMap(),
     homeClockSettings: AppSettings = AppSettings(),
     videoOwners: List<Channel> = emptyList(),
+    onHomeContinue: () -> Unit = onHomeRecords,
+    savedVideos: List<Video> = emptyList(),
+    onHomeLater: () -> Unit = onHomeRecords,
+    onVideoOptions: ((Video) -> Unit)? = null,
+    recordingHeader: (@Composable () -> Unit)? = null,
+    emptyMessage: String = "Здесь пока ничего нет",
+    channelHeader: (@Composable () -> Unit)? = null,
+    unknownStatusIds: Set<String> = emptySet(),
+    emptyContent: (@Composable () -> Unit)? = null,
+    favoriteIds: Set<String> = emptySet(),
+    onFavorite: ((Channel) -> Unit)? = null,
 ) {
     val mayRestoreFocus by rememberUpdatedState(allowFocusRestore)
     val motion = rememberPreviewMotionEnabled(animationsEnabled)
@@ -132,20 +147,22 @@ fun CatalogScreen(
         HomeScreen(channels, categories, videos, homeFollowing, historyKeys, playbackPositions, selectedKey, revision,
             allowFocusRestore, clockEnabled, homeClockSettings, motion, previewEnabled, previewSoundEnabled, resolvePreview,
             onFocused, onChannel, onChannelDetails, onCategory, onVideo, onBrowse, onHomeCategories,
-            onHomeRecords, onHomeFollowing)
+            onHomeRecords, onHomeFollowing, onHomeContinue, savedVideos, onHomeLater, onVideoOptions, favoriteIds, onFavorite)
         return
     }
     val openChannel by rememberUpdatedState(onChannel)
     val openChannelDetails by rememberUpdatedState(onChannelDetails)
     val openCategory by rememberUpdatedState(onCategory)
     val openVideo by rememberUpdatedState(onVideo)
-    val channelEntries = remember(channels) {
+    val options by rememberUpdatedState(onVideoOptions)
+    val channelEntries = remember(channels, unknownStatusIds, favoriteIds) {
         channels.map { channel ->
             CatalogEntry("channel:${channel.id}", channel.name, if (channel.live) channel.title else "Записи и клипы канала",
                 channel.category, channel.imageUrl,
-                if (channel.live) viewerLabel(channel.viewers) else "Не в эфире",
+                when { channel.live -> viewerLabel(channel.viewers); channel.id in unknownStatusIds -> "Статус неизвестен"; else -> "Не в эфире" },
                 { openChannel(channel) }, { openChannelDetails(channel) },
-                typeLabel = if (channel.live) "В ЭФИРЕ" else "", avatar = channel.avatarUrl)
+                typeLabel = if (channel.live) "В ЭФИРЕ" else "", avatar = channel.avatarUrl,
+                favorite = channel.id in favoriteIds)
         }
     }
     val categoryEntries = remember(categories, home) {
@@ -155,13 +172,22 @@ fun CatalogScreen(
         }
     }
     val locale = LocalLocale.current.platformLocale
-    val videoEntries = remember(videos, locale, home, videoOwners) {
+    val videoEntries = remember(videos, locale, home, videoOwners, playbackPositions, savedVideos, onVideoOptions != null) {
         val owners = videoOwners.associateBy { it.login.lowercase(java.util.Locale.ROOT) }
+        val savedIds = savedVideos.mapTo(hashSetOf()) { it.id }
         if (home) emptyList() else videos.map { video ->
+            val position = if (video.kind == "vod") playbackPositions[video.id] ?: 0L else 0L
             CatalogEntry("video:${video.id}", video.title, video.channelLogin,
-                "", video.imageUrl, formatDuration(video.durationSeconds.toLong(), locale),
+                "", video.imageUrl, formatDuration(knownLength(position, video.durationSeconds), locale),
                 { openVideo(video) }, kind = CatalogKind.Video,
-                typeLabel = if (video.kind == "clip") "Клип" else "Запись",
+                details = if (video.kind == "vod" && options != null) ({ options?.invoke(video); Unit }) else null,
+                progress = recordingProgress(position, video.durationSeconds),
+                typeLabel = when {
+                    video.kind == "clip" -> "Клип"
+                    video.id in savedIds -> "Сохранено"
+                    position > 0L -> "С ${formatDuration((position / 1000).coerceAtLeast(1), locale)}"
+                    else -> "Запись"
+                },
                 avatar = owners[video.channelLogin.lowercase(java.util.Locale.ROOT)]?.avatarUrl.orEmpty())
         }
     }
@@ -212,19 +238,19 @@ fun CatalogScreen(
         requesterCache.apply { keys.forEach { getOrPut(it) { FocusRequester() } } }
     }
     val emptyRequester = remember { FocusRequester() }
-    val searchRetryVisible by rememberUpdatedState(searchError != null)
-    var searchRetryFocused by remember { mutableStateOf(false) }
-    val searchRetryFocus = Modifier.onFocusChanged {
+    val retryVisible by rememberUpdatedState(searchError != null || (channelHeader != null && error != null))
+    var retryFocused by remember { mutableStateOf(false) }
+    val retryFocus = Modifier.onFocusChanged {
         // Retain the final focus state when the successful response removes this action.
-        if (it.isFocused || searchRetryVisible) searchRetryFocused = it.isFocused
+        if (it.isFocused || retryVisible) retryFocused = it.isFocused
     }
     val retrySearch = { if (!busy) onSearchRetry() }
     var restored by remember(revision) { mutableStateOf(false) }
     var focusedEntryKey by remember { mutableStateOf<String?>(null) }
     val channelsByKey = remember(channels) { channels.associateBy { "channel:${it.id}" } }
     val focusedChannel = focusedEntryKey?.let { channelsByKey[it] }
-    var latest by remember(focusedChannel?.id) { mutableStateOf<Video?>(null) }
-    LaunchedEffect(focusedChannel?.id, loadLatestVideo != null, previewEnabled) {
+    var latest by remember(focusedChannel?.id, focusedChannel?.live, previewEnabled) { mutableStateOf<Video?>(null) }
+    LaunchedEffect(focusedChannel?.id, focusedChannel?.live, loadLatestVideo != null, previewEnabled) {
         val login = focusedChannel?.takeUnless { it.live }?.login ?: return@LaunchedEffect
         if (!previewEnabled) return@LaunchedEffect
         kotlinx.coroutines.delay(650)
@@ -240,20 +266,29 @@ fun CatalogScreen(
             keys.indexOf(selectedKey) >= (entries.size - 6).coerceAtLeast(0)) onLoadMore()
     }
 
-    LaunchedEffect(keys, revision, searchError != null) {
+    var previousKeys by remember { mutableStateOf(keys) }
+    // Capture the grid owner before Compose removes an ended stream. Once the view
+    // disappears Android may place temporary focus on a tab or on the navigation rail.
+    val previousChannel = if (channelHeader != null && previousKeys != keys && allowFocusRestore)
+        focusedEntryKey else null
+    LaunchedEffect(keys, revision, retryVisible) {
+        val priorIndex = previousKeys.indexOf(previousChannel)
+        val changedChannelGrid = priorIndex >= 0
+        previousKeys = keys
         // A background refresh must not steal focus from the navigation rail.
-        val restoreSearchFocus = searchError == null && searchRetryFocused
-        if (restoreSearchFocus) searchRetryFocused = false
-        if (entries.isNotEmpty() && (!restored || restoreSearchFocus)) {
-            val index = keys.indexOf(selectedKey).coerceAtLeast(0)
+        val restoreAfterRetry = !retryVisible && retryFocused
+        if (restoreAfterRetry) retryFocused = false
+        if (entries.isNotEmpty() && (!restored || restoreAfterRetry || changedChannelGrid)) {
+            val index = keys.indexOf(previousChannel ?: selectedKey).takeIf { it >= 0 }
+                ?: if (changedChannelGrid) priorIndex.coerceAtMost(keys.lastIndex) else 0
             withFrameNanos { }
             if (state.layoutInfo.visibleItemsInfo.none { it.key == keys[index] }) state.scrollToItem(if (showSections) index + entries[index].kind.ordinal + 1 else index)
             // The target must be composed after scrolling before focus can be restored.
             withFrameNanos { }
             withFrameNanos { }
-            if (mayRestoreFocus) requesters[keys[index]]?.requestFocus()
+            if (mayRestoreFocus || changedChannelGrid) requesters[keys[index]]?.requestFocus()
             restored = true
-        } else if (restoreSearchFocus && mayRestoreFocus) {
+        } else if (restoreAfterRetry && mayRestoreFocus) {
             withFrameNanos { }
             searchFallbackFocus?.requestFocus()
         }
@@ -266,15 +301,22 @@ fun CatalogScreen(
             requesters[keys[index]]?.requestFocus()
         }
     }
-    LaunchedEffect(busy, error, searchError, entries.isEmpty(), allowFocusRestore) {
+    val emptyTab = (recordingHeader != null || channelHeader != null) && !busy && entries.isEmpty() && error == null && !hasMore
+    LaunchedEffect(busy, error, searchError, entries.isEmpty(), allowFocusRestore, emptyTab) {
         if (!busy && entries.isEmpty() && (searchQuery == null || error != null || searchError != null)) {
             withFrameNanos { }
-            if (mayRestoreFocus) emptyRequester.requestFocus()
+            if (mayRestoreFocus && !emptyTab) emptyRequester.requestFocus()
         }
     }
 
     Column(Modifier.fillMaxSize().background(TvColors.Background).padding(horizontal = 24.dp)) {
-        if (searchQuery == null) {
+        if (channelHeader != null) {
+            channelHeader()
+        } else if (recordingHeader != null) {
+            Box(Modifier.fillMaxWidth().padding(start=4.dp, top=16.dp, end=84.dp, bottom=4.dp)) {
+                recordingHeader()
+            }
+        } else if (searchQuery == null) {
             Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp, end = 84.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
@@ -298,11 +340,13 @@ fun CatalogScreen(
                 Text(displayError, Modifier.weight(1f), color = TvColors.Error, fontSize = 14.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (searchError != null) {
-                    TvAction(if (busy) "Повторяем…" else "Повторить", retrySearch, searchRetryFocus)
-                } else TvAction("Повторить", onRetry)
+                    TvAction(if (busy) "Повторяем…" else "Повторить", retrySearch, retryFocus)
+                } else TvAction("Повторить", onRetry, if (channelHeader != null) retryFocus else Modifier)
             }
         }
-        if (entries.isEmpty()) {
+        if (emptyTab && emptyContent != null) {
+            emptyContent()
+        } else if (entries.isEmpty()) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(when {
@@ -311,14 +355,14 @@ fun CatalogScreen(
                     busy -> "Загружаем…"
                     error != null -> error
                     searchQuery != null -> searchFilter.emptyMessage
-                    hasMore -> "В этой части списка записей нет"; else -> "Здесь пока ничего нет" },
+                    hasMore -> "В этой части списка записей нет"; else -> emptyMessage },
                     color = if (displayError == null) TvColors.Muted else TvColors.Error,
                     fontSize = 18.sp, modifier = Modifier.padding(horizontal = 32.dp).then(
-                        if (searchQuery == null && !busy && error == null && !hasMore) Modifier.focusRequester(emptyRequester).focusable() else Modifier), maxLines = 4)
+                        if (searchQuery == null && !busy && error == null && !hasMore && !emptyTab) Modifier.focusRequester(emptyRequester).focusable() else Modifier), maxLines = 4)
                 if (searchError != null) {
                     Spacer(Modifier.height(20.dp))
                     TvAction(if (busy) "Повторяем…" else "Повторить", retrySearch,
-                        Modifier.focusRequester(emptyRequester).then(searchRetryFocus))
+                        Modifier.focusRequester(emptyRequester).then(retryFocus))
                 } else if (!busy && (error != null || hasMore)) {
                     Spacer(Modifier.height(20.dp))
                     TvAction(if (error != null) "Повторить" else "Искать дальше",
@@ -388,6 +432,7 @@ private fun CatalogCard(entry: CatalogEntry, imageHeight: Dp, requester: FocusRe
     onFocused: (String) -> Unit, preview: CatalogPreview?, animationsEnabled: Boolean, onFocusState: (Boolean) -> Unit) {
     var focused by remember { mutableStateOf(false) }
     var longActivated by remember { mutableStateOf(false) }
+    val current by rememberUpdatedState(entry)
     val shape = TvShapes.Control
     Column(Modifier.fillMaxWidth()
         .focusRequester(requester)
@@ -415,12 +460,16 @@ private fun CatalogCard(entry: CatalogEntry, imageHeight: Dp, requester: FocusRe
                 true
             }
         }
+        .pointerInput(entry.key) {
+            detectTapGestures(onLongPress = { (current.details ?: current.open).invoke() },
+                onTap = { current.open() })
+        }
         .semantics {
             role = Role.Button
             contentDescription = listOf(entry.name, entry.description, entry.category, entry.typeLabel, entry.badge)
                 .filter { it.isNotBlank() }.joinToString(", ")
             onClick { entry.open(); true }
-            if (entry.details != null) onLongClick("Открыть канал") { entry.details.invoke(); true }
+            if (entry.details != null) onLongClick(if (entry.kind == CatalogKind.Video) "Действия с записью" else "Открыть канал") { entry.details.invoke(); true }
         }
         .focusable()
         .background(if (focused) TvColors.Raised else TvColors.Background, shape)
@@ -441,6 +490,14 @@ private fun CatalogCard(entry: CatalogEntry, imageHeight: Dp, requester: FocusRe
                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
                 onSuccess = { posterReady = true }, onError = { posterReady = false })
             if (preview != null) CatalogVideoPreview(preview, Modifier.fillMaxSize(), animationsEnabled)
+            if (entry.favorite) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(24.dp)
+                .background(TvColors.Background.copy(alpha=.85f), CircleShape), contentAlignment=Alignment.Center) {
+                HomeGlyph(HomeIcon.Heart, TvColors.Link, 15.dp, filled = true)
+            }
+            if (entry.progress > 0f) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .height(4.dp).background(TvColors.Border)) {
+                Box(Modifier.fillMaxWidth(entry.progress).height(4.dp).background(TvColors.Accent))
+            }
             if (entry.typeLabel.isNotBlank() && entry.typeLabel != "В ЭФИРЕ") Text(entry.typeLabel,
                 Modifier.align(Alignment.TopStart).padding(6.dp)
                     .background(TvColors.Background.copy(alpha = .9f), RoundedCornerShape(5.dp))

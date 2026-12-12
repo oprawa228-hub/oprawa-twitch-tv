@@ -13,6 +13,9 @@ class PlaybackHistory(context: Context, identity: String = "guest") {
     @Synchronized fun read(kind: String, id: String): Long =
         entries.lastOrNull { it.kind == kind && it.id == id }?.positionMs ?: 0L
 
+    @Synchronized internal fun vodPositions(): Map<String, Long> =
+        entries.filter { it.kind == "vod" }.associate { it.id to it.positionMs }
+
     @Synchronized fun save(kind: String, id: String, positionMs: Long) {
         val updated = HistoryPolicy.save(entries, kind, id, positionMs)
         if (updated == entries) return

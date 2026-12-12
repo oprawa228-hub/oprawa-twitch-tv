@@ -1,6 +1,11 @@
 package com.oprawa.twitchhome.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -50,12 +55,15 @@ fun TwitchTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun TvAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Button(onClick = onClick, modifier = modifier,
+    // A programmatic initial focus can arrive before TV Material starts collecting
+    // interactions. Keep the fill in sync with the real focus target in that frame too.
+    var focused by remember { mutableStateOf(false) }
+    Button(onClick = onClick, modifier = modifier.onFocusChanged { focused = it.isFocused },
         shape = ButtonDefaults.shape(shape = TvShapes.Control),
         scale = ButtonDefaults.scale(focusedScale = 1f),
         colors = ButtonDefaults.colors(
-            containerColor = TvColors.Raised,
-            contentColor = TvColors.Text,
+            containerColor = if (focused) TvColors.Focus else TvColors.Raised,
+            contentColor = if (focused) TvColors.Background else TvColors.Text,
             focusedContainerColor = TvColors.Focus,
             focusedContentColor = TvColors.Background,
         )) {

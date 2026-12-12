@@ -57,6 +57,8 @@ data class FollowingSidebarState(
     val loading: Boolean = false,
     val initialized: Boolean = false,
     val error: String? = null,
+    val favoriteIds: Set<String> = emptySet(),
+    val unknownStatusIds: Set<String> = emptySet(),
 )
 
 private data class RailEntry(val key: String, val label: String)
@@ -129,11 +131,12 @@ fun NavigationRail(
     val labelWidth = openWidth - 80.dp
     var focusedKey by remember { mutableStateOf<String?>(null) }
     val channelsById = remember(following.channels) { following.channels.associateBy { it.id } }
-    val preferredIds = remember(following.channels, rankedOfflineLogins) {
+    val preferredIds = remember(following.channels, rankedOfflineLogins, following.favoriteIds) {
         val offlineByLogin = following.channels.filterNot { it.live }.associateBy { it.login }
         val rankedOffline = rankedOfflineLogins.mapNotNull(offlineByLogin::get)
-        following.channels.filter { it.live }.map { it.id } +
-            (rankedOffline + offlineByLogin.values).distinctBy { it.id }.map { it.id }
+        (following.favoriteIds.filter { it in channelsById } +
+            following.channels.filter { it.live }.map { it.id } +
+            (rankedOffline + offlineByLogin.values).map { it.id }).distinct()
     }
     // Keep existing D-pad targets in place while focused, but render current metadata.
     var order by remember(following.signedIn, accountName) { mutableStateOf<List<String>>(emptyList()) }
@@ -234,9 +237,14 @@ fun NavigationRail(
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 channels.forEachIndexed { index, channel ->
                     androidx.compose.runtime.key(channel.id) {
+                    val knownStatus = channel.id !in following.unknownStatusIds
                     RailRow(channel.name, selected == "live:${channel.id}", labelsVisible, labelWidth,
                         modifier = Modifier.focusRequester(requesters.getValue("live:${channel.id}")),
-                        description = if (channel.live) "${channel.name}, в эфире, ${viewerLabel(channel.viewers)}" else "${channel.name}, офлайн",
+                        description = when {
+                            !knownStatus -> "${channel.name}, статус неизвестен"
+                            channel.live -> "${channel.name}, в эфире, ${viewerLabel(channel.viewers)}"
+                            else -> "${channel.name}, офлайн"
+                        },
                         onFocused = { focusedKey = "live:${channel.id}"; onChannelFocusChanged(channel.id) },
                         onPreview = { onChannelPreview(channel) }, previewDelay = 250, previewKey = channel.live,
                         onSelect = { if (channel.live) onChannelSelect(channel) else onChannelDetails(channel) },
@@ -255,7 +263,7 @@ fun NavigationRail(
                                 }
                                 else -> false
                             }
-                        }) { _ -> RailChannelAvatar(channel) }
+                        }) { _ -> RailChannelAvatar(channel, channel.id in following.favoriteIds, knownStatus) }
                     }
                 }
             }
@@ -350,14 +358,18 @@ private fun Modifier.revealedTextWidth(width: Dp) =
     clipToBounds().wrapContentWidth(Alignment.Start, unbounded = true).width(width)
 
 @Composable
-private fun RailChannelAvatar(channel: Channel) {
+private fun RailChannelAvatar(channel: Channel, favorite: Boolean, knownStatus: Boolean) {
     Box(Modifier.size(30.dp)) {
         Box(Modifier.fillMaxSize().clip(CircleShape).background(TvColors.Raised), contentAlignment = Alignment.Center) {
             Text(channel.name.take(1).uppercase(), color = TvColors.Text, fontSize = 14.sp)
             if (channel.avatarUrl.isNotBlank()) AsyncImage(channel.avatarUrl, contentDescription = null,
                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        Box(Modifier.align(Alignment.BottomEnd).size(7.dp).background(if (channel.live) TvColors.Live else TvColors.Muted, CircleShape)
+        if (favorite) Box(Modifier.align(Alignment.TopStart).size(12.dp).background(TvColors.Surface, CircleShape),
+            contentAlignment = Alignment.Center) {
+            HomeGlyph(HomeIcon.Heart, TvColors.Link, 9.dp, filled = true)
+        }
+        if (knownStatus) Box(Modifier.align(Alignment.BottomEnd).size(7.dp).background(if (channel.live) TvColors.Live else TvColors.Muted, CircleShape)
             .border(1.dp, TvColors.Surface, CircleShape))
     }
 }

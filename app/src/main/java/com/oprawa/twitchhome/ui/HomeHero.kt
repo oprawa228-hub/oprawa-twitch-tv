@@ -59,10 +59,10 @@ internal fun homeStreamTitle(channel: Channel): String {
 
 @Composable
 internal fun HomeHero(
-    channel: Channel, slide: Int, count: Int, following: Boolean, clockEnabled: Boolean,
+    channel: Channel, slide: Int, count: Int, favorite: Boolean, clockEnabled: Boolean,
     clockSettings: AppSettings,
     height: Dp, edge: Dp, actions: HomeActions, watch: () -> Unit, details: () -> Unit,
-    onFollowing: (() -> Unit)?, select: (Int) -> Unit,
+    onFollowing: (() -> Unit)?, toggleFavorite: (() -> Unit)?, select: (Int) -> Unit,
 ) {
     val title = remember(channel.title, channel.name) { homeStreamTitle(channel) }
     val dark = TvColors.Background
@@ -153,8 +153,10 @@ internal fun HomeHero(
                 height = buttonHeight, onLongClick = details, onClick = watch)
             HomeAction(actions, "details", "Канал · ${channel.name}", "Канал", HomeIcon.User,
                 height = buttonHeight, onClick = details)
-            if (onFollowing != null) HomeAction(actions, "following", "Мои каналы", "", HomeIcon.Heart,
-                height = buttonHeight, lit = following, onClick = onFollowing)
+            if (onFollowing != null) HomeAction(actions, "following",
+                if (toggleFavorite == null) "Мои каналы" else "Избранное",
+                if (!compact && !narrow && toggleFavorite != null && actions.selected == "following") "Избранное" else "",
+                HomeIcon.Heart, height = buttonHeight, lit = favorite, onClick = onFollowing, onLongClick = toggleFavorite)
             Spacer(Modifier.weight(1f))
             if (count > 1) {
                 HomeAction(actions, "prev", "Предыдущий эфир", "", HomeIcon.Previous,
@@ -169,6 +171,12 @@ internal fun HomeHero(
                 HomeAction(actions, "next", "Следующий эфир", "", HomeIcon.Next,
                     short = true, onClick = { select(1) })
             }
+        }
+        if (actions.selected == "following" && !compact && toggleFavorite != null) {
+            val hint = if (favorite) "Удерживайте OK, чтобы убрать канал из избранного"
+                else "Удерживайте OK, чтобы добавить канал в избранное"
+            Text(hint, Modifier.align(Alignment.BottomStart).padding(start=edge, bottom=9.dp),
+                fontSize=13.sp, fontWeight=FontWeight.Medium, color=TvColors.Link, maxLines=1)
         }
     }
 }
@@ -234,7 +242,7 @@ internal fun HomeAction(
 }
 
 @Composable
-private fun HomeGlyph(icon: HomeIcon, ink: Color, width: Dp, filled: Boolean = false) {
+internal fun HomeGlyph(icon: HomeIcon, ink: Color, width: Dp, filled: Boolean = false) {
     Canvas(Modifier.size(width)) {
         val u = size.width / 24f
         fun p(x: Float, y: Float) = Offset(x * u, y * u)

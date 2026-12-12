@@ -80,6 +80,8 @@ internal fun HomeScreen(
     onChannel: (Channel) -> Unit, onDetails: (Channel) -> Unit,
     onCategory: (Category) -> Unit, onVideo: (Video) -> Unit,
     onBrowse: () -> Unit, onCategories: () -> Unit, onRecords: () -> Unit, onFollowing: (() -> Unit)?,
+    onContinue: () -> Unit, saved: List<Video>, onLater: () -> Unit,
+    onVideoOptions: ((Video) -> Unit)?, favoriteIds: Set<String>, onFavorite: ((Channel) -> Unit)?,
 ) {
     val live = remember(channels) { channels.filter { it.live }.distinctBy { it.id } }
     val heroes = remember(live) { live.take(5) }
@@ -94,6 +96,7 @@ internal fun HomeScreen(
     val onChannelInfo by rememberUpdatedState(onDetails)
     val onOpenCategory by rememberUpdatedState(onCategory)
     val onOpenVideo by rememberUpdatedState(onVideo)
+    val options by rememberUpdatedState(onVideoOptions)
     val liveItems = remember(live, feature.id, slots) {
         live.filterNot { it.id == feature.id }.take(slots).map { stream ->
             ShelfItem("channel:${stream.id}", homeStreamTitle(stream), stream.imageUrl,
@@ -107,27 +110,28 @@ internal fun HomeScreen(
             ShelfItem("category:${game.id}", game.name, game.imageUrl) { onOpenCategory(game) }
         }
     }
-    val (continueCards, records) = remember(videos, following, channels, slots, playbackPositions, historyKeys) {
+    val (continueCards, records, bookmarks) = remember(videos, following, channels, slots, playbackPositions, historyKeys, saved, onVideoOptions != null) {
         val owners = (channels + following).associateBy { it.login.lowercase(Locale.ROOT) }
         val (started, fresh) = videos.distinctBy { it.id }.partition { it.id in historyKeys || "video:${it.id}" in historyKeys || "vod:${it.id}" in historyKeys }
-        fun cards(input: List<Video>) = input.take(slots).map { record ->
+        fun cards(input: List<Video>, prefix: String = "video:") = input.take(slots).map { record ->
             val owner = owners[record.channelLogin.lowercase(Locale.ROOT)]
             val positionMs = playbackPositions[record.id] ?: 0L
-            ShelfItem("video:${record.id}", record.title.ifBlank { record.channelLogin }, record.imageUrl,
+            ShelfItem(prefix + record.id, record.title.ifBlank { record.channelLogin }, record.imageUrl,
                 owner?.name ?: record.channelLogin,
-                badge = formatDuration(record.durationSeconds.toLong(), Locale.getDefault()),
+                badge = formatDuration(knownLength(positionMs, record.durationSeconds), Locale.getDefault())
+                    .ifBlank { if (positionMs > 0) "С ${formatDuration(positionMs / 1000, Locale.ROOT)}" else "" },
                 avatar = owner?.avatarUrl.orEmpty(),
-                progress = if (record.durationSeconds > 0) {
-                    (positionMs / (record.durationSeconds * 1_000f)).coerceIn(0f, 1f)
-                } else 0f,
-                details = owner?.let { { onChannelInfo(it) } }) { onOpenVideo(record) }
+                progress = recordingProgress(positionMs, record.durationSeconds),
+                details = if (options != null) ({ options?.invoke(record); Unit })
+                    else owner?.let { { onChannelInfo(it) } }) { onOpenVideo(record) }
         }
-        cards(started) to cards(fresh)
+        Triple(cards(started), cards(fresh), cards(saved, "later:"))
     }
     val shelves = listOf(
         Shelf("streams", "Сейчас в эфире", slots, liveItems, onBrowse),
         Shelf("games", "Популярные категории", posters, games, onCategories),
-        Shelf("continue", "Продолжить просмотр", slots, continueCards, onRecords),
+        Shelf("continue", "Продолжить просмотр", slots, continueCards, onContinue),
+        Shelf("later", "Смотреть позже", slots, bookmarks, onLater),
         Shelf("vod", "Записи", slots, records, onRecords),
     ).filter { it.items.isNotEmpty() }
 
@@ -162,7 +166,11 @@ internal fun HomeScreen(
             }
         }
         withFrameNanos { }
-        if (focused == null) (latestTargets[target] ?: latestTargets.getValue("play")).requestFocus()
+        if (focused == null || focused !in latestTargets) {
+            val alternate = if (target.startsWith("later:") || target.startsWith("video:") ||
+                target == "all:continue" || target == "all:later") latestTargets["all:vod"] else null
+            (latestTargets[target] ?: alternate ?: latestTargets.getValue("play")).requestFocus()
+        }
     }
     LaunchedEffect(activeRow, focused, rows) {
         if (focused == null) return@LaunchedEffect
@@ -193,8 +201,9 @@ internal fun HomeScreen(
                 }
             }
         }.focusGroup()) {
-            HomeHero(feature, slide, heroes.size, following.any { it.id == feature.id }, clockEnabled, clockSettings,
-                heroHeight, edge, actions, { onOpen(feature) }, { onChannelInfo(feature) }, onFollowing) { delta ->
+            HomeHero(feature, slide, heroes.size, feature.id in favoriteIds, clockEnabled, clockSettings,
+                heroHeight, edge, actions, { onOpen(feature) }, { onChannelInfo(feature) }, onFollowing,
+                onFavorite?.let { toggle -> { toggle(feature) } }) { delta ->
                 selectedHero = heroes[(slide + delta + heroes.size) % heroes.size].id
             }
             shelves.forEachIndexed { index, shelf ->
@@ -207,6 +216,10 @@ internal fun HomeScreen(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(shelf.title, Modifier.weight(1f), color = TvColors.Text, fontSize = 22.sp,
                                 lineHeight = 29.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (!largeText && shelf.key in listOf("continue", "later", "vod") && activeRow == shelf.key && options != null) {
+                                Text("Удерживайте OK для действий", color=TvColors.Muted, fontSize=12.sp, maxLines=1)
+                                Spacer(Modifier.width(20.dp))
+                            }
                             HomeAction(actions, "all:${shelf.key}", "Все · ${shelf.title}", "Все", HomeIcon.Next,
                                 short = true, onClick = shelf.more)
                         }
@@ -299,7 +312,11 @@ internal fun Modifier.homeTarget(
             role = Role.Button
             contentDescription = label
             onClick { click(); true }
-            if (details != null) onLongClick("Открыть канал") { info?.invoke(); true }
+            if (details != null) onLongClick(when {
+                id == "following" -> "Добавить или убрать канал из избранного"
+                id.startsWith("video:") || id.startsWith("later:") -> "Действия с записью"
+                else -> "Открыть канал"
+            }) { info?.invoke(); true }
         }
         .focusable()
 }

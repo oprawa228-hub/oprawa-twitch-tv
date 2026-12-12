@@ -31,6 +31,7 @@ fun SidebarChannelPreview(
     soundEnabled: Boolean = false,
     animationsEnabled: Boolean = true,
     latest: Video? = null,
+    knownStatus: Boolean = true,
     resolvePreview: suspend (Channel) -> String,
 ) {
     val preview = rememberCatalogVideoPreview(channel, videoEnabled, false, resolvePreview, soundEnabled)
@@ -79,7 +80,7 @@ fun SidebarChannelPreview(
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val label = if (channel.live) channel.category else if (latest != null)
                     "Последняя запись${videoDate(latest).takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}"
-                    else "Сейчас не в эфире"
+                    else if (knownStatus) "Сейчас не в эфире" else "Статус неизвестен"
                 if (label.isNotBlank()) Text(label, color = TvColors.Link, fontSize = 14.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val title = if (channel.live) channel.title else latest?.title

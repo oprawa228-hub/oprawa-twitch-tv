@@ -51,6 +51,17 @@ class TvNavigationTest {
         awaitCatalogSettled()
     }
 
+    @Test fun publicFavoritesResolveTogetherByAccountId() {
+        kotlinx.coroutines.runBlocking {
+            val repository = com.oprawa.twitchhome.data.TwitchRepository()
+            val sample = repository.streams().distinctBy { it.id }.take(30)
+            assertTrue("Недостаточно каналов для пакетной проверки", sample.size >= 2)
+            val fresh = repository.favoriteStatuses(sample.map { it.login })
+            assertEquals("Пакетный запрос вернул другой набор каналов", sample.map { it.id }, fresh.map { it.id })
+            assertTrue("В ответе нет открытых эфиров", fresh.any { it.live && it.imageUrl.isNotEmpty() })
+        }
+    }
+
     @After fun restoreSettings() {
         // Test cleanup only; assertions below verify persistence through the real remote UI.
         device.pressHome()
@@ -101,8 +112,18 @@ class TvNavigationTest {
     @Test fun searchOpensWithTheQueryFieldFocused() {
         focusDescription("Каналы")
         awaitCatalogTitle("Каналы")
+        // Home lies between Channels and Search. Its legitimate hover preview can
+        // open when the device takes longer than 120 ms to process the two Up events.
+        // Settle there first, then isolate the single transition into Search.
+        focusDescription("Главная")
+        val hero = By.descStartsWith("Смотреть эфир · ")
+        assertTrue("Не открылся предпросмотр главной", device.awaitNode(hero, 8_000))
+        val before = requireNotNull(device.findObject(hero)).contentDescription
         focusDescription("Поиск")
-        assertTrue("Фокус поиска не должен заменять текущий каталог", hasCatalogTitle("Каналы"))
+        SystemClock.sleep(300)
+        refreshAccessibility()
+        assertTrue("Фокус поиска не должен заменять текущий каталог", device.hasObject(By.desc(before)))
+        assertFalse("Ввод доступен только после OK", device.hasObject(By.clazz("android.widget.EditText")))
         device.pressDPadCenter()
         assertTrue("Поиск не открыл поле ввода",
             device.awaitNode(By.clazz("android.widget.EditText"), 5_000))

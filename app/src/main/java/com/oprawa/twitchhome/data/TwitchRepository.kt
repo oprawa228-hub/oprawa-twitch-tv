@@ -53,7 +53,7 @@ class TwitchRepository(
         if (query.isBlank()) return emptyList()
         val data = gql(
             "query(\$term:String!) { searchFor(userQuery:\$term, platform:\"web\", options:{targets:[{index:CHANNEL}]}) { channels { items { $CHANNEL_FIELDS } } } }",
-            JSONObject().put("term", query.trim().take(100)),
+            JSONObject().put("term", RecentSearches.normalize(query)),
         )
         val items = data.optJSONObject("searchFor")?.optJSONObject("channels")?.optJSONArray("items")
             ?: throw TwitchException(TwitchError.SERVICE)
@@ -61,7 +61,7 @@ class TwitchRepository(
     }
 
     fun catalogSearch(query: String): SearchCatalog {
-        val term = query.trim().take(100)
+        val term = RecentSearches.normalize(query)
         return SearchCatalog { type -> if (term.isBlank()) emptyList() else searchSection(term, type) }
     }
 
@@ -107,6 +107,17 @@ class TwitchRepository(
     suspend fun channel(login: String): Channel {
         val data = gql("query(\$login:String!) { user(login:\$login) { $CHANNEL_FIELDS description offlineImageURL } }", JSONObject().put("login", login))
         return TwitchJson.channel(data.optJSONObject("user") ?: throw TwitchException(TwitchError.UNAVAILABLE))
+    }
+
+    /** One anonymous lookup. Missing rows leave the corresponding local favourites unchanged. */
+    suspend fun favoriteStatuses(logins: List<String>): List<Channel> {
+        val requested = logins.asSequence().mapNotNull { ChannelWatchPolicy.normalize(it.trim()) }
+            .distinct().take(30).toList()
+        if (requested.isEmpty()) return emptyList()
+        return queryBody(
+            "query FavoriteStatuses(\$logins:[String!]!) { users(logins:\$logins) { $CHANNEL_FIELDS } }",
+            JSONObject().put("logins", JSONArray(requested)),
+        ) { raw -> TwitchJson.favoriteStatuses(raw, requested) }
     }
 
     suspend fun liveMessage(login: String): String = ChannelExtras.liveMessage(login, ::gql)
@@ -176,12 +187,15 @@ class TwitchRepository(
             .build().toString()
     }
 
-    private suspend fun gql(query: String, variables: JSONObject = JSONObject()): JSONObject = withContext(Dispatchers.IO) {
+    private suspend fun gql(query: String, variables: JSONObject = JSONObject()): JSONObject =
+        queryBody(query, variables, TwitchJson::data)
+
+    private suspend fun <T> queryBody(query: String, variables: JSONObject, parse: (String) -> T): T = withContext(Dispatchers.IO) {
         val body = JSONObject().put("query", query).put("variables", variables).toString()
             .toRequestBody("application/json; charset=utf-8".toMediaType())
         val request = Request.Builder().url("https://gql.twitch.tv/gql")
             .header("Client-ID", WEB_CLIENT_ID).post(body).build()
-        TwitchJson.data(client.newCall(request).awaitBody())
+        parse(client.newCall(request).awaitBody())
     }
 
     private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
@@ -232,14 +246,46 @@ internal data class PlaybackToken(val value: String, val signature: String) {
 
 /** Pure parsing shared by the repository and regression tests. */
 internal object TwitchJson {
-    fun data(raw: String): JSONObject {
+    fun data(raw: String): JSONObject = readData(raw, null)
+
+    private fun readData(raw: String, failedUsers: MutableSet<Int>?): JSONObject {
         val response = try { JSONObject(raw) } catch (_: JSONException) { throw TwitchException(TwitchError.SERVICE) }
         val errors = response.optJSONArray("errors")
         if (errors != null && errors.length() > 0) {
             val codes = (0 until errors.length()).map { errors.optJSONObject(it)?.optJSONObject("extensions")?.optString("code").orEmpty() }
-            throw TwitchException(if (codes.any { it in setOf("FORBIDDEN", "UNAUTHENTICATED", "ACCESS_DENIED") }) TwitchError.ACCESS_DENIED else TwitchError.SERVICE)
+            if (codes.any { it in setOf("FORBIDDEN", "UNAUTHENTICATED", "ACCESS_DENIED") }) {
+                throw TwitchException(TwitchError.ACCESS_DENIED)
+            }
+            // Only the favourites query may use partial data, and only for errors scoped to one user.
+            if (failedUsers == null) throw TwitchException(TwitchError.SERVICE)
+            val users = response.optJSONObject("data")?.optJSONArray("users") ?: throw TwitchException(TwitchError.SERVICE)
+            for (i in 0 until errors.length()) {
+                val path = errors.optJSONObject(i)?.optJSONArray("path") ?: throw TwitchException(TwitchError.SERVICE)
+                val index = path.opt(1) as? Int ?: throw TwitchException(TwitchError.SERVICE)
+                if (path.opt(0) != "users" || index !in 0 until users.length()) throw TwitchException(TwitchError.SERVICE)
+                failedUsers.add(index)
+            }
         }
         return response.optJSONObject("data") ?: throw TwitchException(TwitchError.SERVICE)
+    }
+
+    fun favoriteStatuses(raw: String, requested: List<String>): List<Channel> {
+        val failed = mutableSetOf<Int>()
+        val users = readData(raw, failed).optJSONArray("users") ?: throw TwitchException(TwitchError.SERVICE)
+        val found = mutableMapOf<String, Channel>()
+        for (index in 0 until users.length()) {
+            if (index in failed || users.isNull(index)) continue
+            val row = users.optJSONObject(index) ?: continue
+            val login = ChannelWatchPolicy.normalize(row.opt("login") as? String ?: continue) ?: continue
+            if (login !in requested || login in found || (row.opt("id") as? String).isNullOrBlank()) continue
+            // Explicit null means offline. A missing or malformed field must not clear a live status.
+            if (!row.has("stream") || (!row.isNull("stream") && (row.optJSONObject("stream")?.length() ?: 0) == 0)) continue
+            found[login] = channel(row).copy(login = login)
+        }
+        if (found.isEmpty() && (failed.isNotEmpty() || (0 until users.length()).any { !users.isNull(it) })) {
+            throw TwitchException(TwitchError.SERVICE)
+        }
+        return requested.mapNotNull(found::get)
     }
 
     fun nodes(connection: JSONObject?): List<JSONObject> {

@@ -7,10 +7,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
@@ -22,11 +25,17 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import com.oprawa.twitchhome.data.CatalogPage
+import com.oprawa.twitchhome.data.CatalogPager
 import com.oprawa.twitchhome.data.Channel
 import com.oprawa.twitchhome.ui.CatalogScreen
 import com.oprawa.twitchhome.ui.NavigationRail
 import com.oprawa.twitchhome.ui.CatalogNavigationLayout
+import com.oprawa.twitchhome.ui.TvAction
 import com.oprawa.twitchhome.ui.TwitchTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,6 +43,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
@@ -126,6 +136,94 @@ class CatalogFocusTest {
             assertEquals("Back moved the original grid row", originalTop,
                 awaitStableCardBounds("Fixture item7,").top)
         }
+
+    @Test fun remoteLoadsSecondPageAndRestoresChannelByIdAfterReordering() {
+        val channels = (1..60).map { Channel("$it", "item$it", "Fixture $it", "Live", "Test", "") }
+        val cursors = CopyOnWriteArrayList<String?>()
+        val releasePage = CompletableDeferred<Unit>()
+        val pager = CatalogPager<Channel>({ it.id }) { cursor ->
+            cursors.add(cursor)
+            when {
+                cursors.size == 1 -> CatalogPage(channels.take(30), "second")
+                cursor == "second" -> {
+                    releasePage.await()
+                    // A repeated ID updates the focused card while the grid grows.
+                    CatalogPage(listOf(channels[24].copy(title = "Updated")) + channels.drop(30), null)
+                }
+                else -> CatalogPage(channels.toMutableList().apply {
+                    // Move channel 37 to slot 43, off its previous viewport in either grid size.
+                    this[36] = channels[42]
+                    this[42] = channels[36].copy(title = "Moved")
+                }, null)
+            }
+        }
+        fun expectCard(id: Int, title: String = "") {
+            val prefix = "Fixture $id, $title"
+            assertTrue("No remote focus on $prefix (requests $cursors)",
+                device.awaitNode(By.focused(true).descStartsWith(prefix), 5_000))
+        }
+        ActivityScenario.launch(CatalogFocusHostActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    TwitchTheme {
+                        val pages by pager.state.collectAsState()
+                        val scope = rememberCoroutineScope()
+                        val saved = rememberSaveableStateHolder()
+                        var selected by remember { mutableStateOf<String?>(null) }
+                        var opened by remember { mutableStateOf<Channel?>(null) }
+                        LaunchedEffect(pager) { pager.loadNext() }
+                        val channel = opened
+                        if (channel != null) {
+                            BackHandler { opened = null }
+                            TvAction("Открыт ${channel.name}", { opened = null })
+                        } else saved.SaveableStateProvider("streams") {
+                            CatalogScreen(title = "Focus fixture", channels = pages.items,
+                                busy = pages.loading || !pages.initialized, error = pages.error,
+                                hasMore = pages.hasMore, revision = pages.revision, selectedKey = selected,
+                                onLoadMore = { scope.launch { pager.loadNext() } },
+                                onFocused = { selected = it }, onChannel = { opened = it },
+                                onCategory = {}, onVideo = {}, onRetry = {})
+                        }
+                    }
+                }
+            }
+            val columns = if (instrumentation.targetContext.resources.configuration.fontScale > 1.25f) 2 else 3
+            expectCard(1)
+            for (id in (1 + columns)..25 step columns) {
+                device.pressDPadDown()
+                expectCard(id)
+                if (id < 25) assertEquals("Unexpected prefetch before the last six cards", 1, cursors.size)
+            }
+            awaitFixtureText("Обновление…")
+            assertEquals(listOf(null, "second"), cursors)
+            assertEquals(30, pager.state.value.items.size)
+            expectCard(25)
+            releasePage.complete(Unit)
+            expectCard(25, "Updated")
+            assertEquals(60, pager.state.value.items.size)
+            for (id in (25 + columns)..37 step columns) {
+                device.pressDPadDown()
+                expectCard(id)
+            }
+            val before = awaitStableCardBounds("Fixture 37,")
+            device.pressDPadCenter()
+            awaitFixtureText("Открыт Fixture 37")
+            device.pressBack()
+            expectCard(37)
+            assertEquals("Back shifted the selected card", before, awaitStableCardBounds("Fixture 37,"))
+            assertEquals("Back fetched the catalog again", listOf(null, "second"), cursors)
+
+            device.pressDPadCenter()
+            awaitFixtureText("Открыт Fixture 37")
+            assertTrue(runBlocking { pager.refreshFeed() })
+            device.pressBack()
+            expectCard(37, "Moved")
+            // Prove actual D-pad ownership and the new ordering, not just a stored selection.
+            device.pressDPadRight()
+            expectCard(44)
+            assertEquals(listOf(null, "second", null), cursors)
+        }
+    }
 
     private fun withCatalog(selectedKey: String? = null, previewRoutes: Boolean = false,
         home: Boolean = false, check: (Fixture) -> Unit) {

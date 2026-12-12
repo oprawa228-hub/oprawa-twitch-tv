@@ -59,16 +59,18 @@ internal class ContinueWatching(context: Context, identity: String) {
     }
 }
 internal object ResumeCards {
-    fun toJson(rows: List<Video>) = JSONArray().apply {
-        rows.filter { it.kind == "vod" && HistoryPolicy.validId(it.id) }.distinctBy { it.id }.take(24).forEach {
+    private const val DEFAULT_LIMIT = 24
+
+    fun toJson(rows: List<Video>, limit: Int = DEFAULT_LIMIT) = JSONArray().apply {
+        rows.filter { it.kind == "vod" && HistoryPolicy.validId(it.id) }.distinctBy { it.id }.take(limit).forEach {
             put(JSONObject().put("id",it.id).put("title",it.title.take(300)).put("login",it.channelLogin)
                 .put("duration",it.durationSeconds).put("image",it.imageUrl.substringBefore('?').substringBefore('#').take(1024)))
         }
     }.toString()
-    fun fromJson(raw: String?): List<Video> = runCatching {
-        if(raw == null || raw.length > 100_000) return emptyList()
+    fun fromJson(raw: String?, limit: Int = DEFAULT_LIMIT): List<Video> = runCatching {
+        if(raw == null || raw.length > 100_000L * limit / DEFAULT_LIMIT) return emptyList()
         val json=JSONArray(raw)
-        (0 until minOf(24,json.length())).mapNotNull { index ->
+        (0 until minOf(limit,json.length())).mapNotNull { index ->
             val item=json.optJSONObject(index) ?: return@mapNotNull null
             val id=item.optString("id")
             if(!HistoryPolicy.validId(id)) return@mapNotNull null

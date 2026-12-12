@@ -67,6 +67,11 @@ private object HomeScrollSpec : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = 0f
 }
 
+// Keep every focus target attached. Only the first shelf fits below the hero, so
+// prefetch the next row on D-pad focus and cover arbitrary offsets on manual scroll.
+internal fun needsHomeArtwork(index: Int, focusedRow: Int, scrolled: Boolean): Boolean =
+    scrolled || index == 0 || index <= focusedRow + 1
+
 /** Only the visible cards are composed, full lists belong to the separate catalog routes. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -152,7 +157,9 @@ internal fun HomeScreen(
     val selected by rememberUpdatedState(selectedKey)
     var focused by remember { mutableStateOf<String?>(null) }
     val scrollAnchors = remember { mutableMapOf<String, Int>() }
-    val activeRow = shelves.firstOrNull { row -> row.items.any { it.key == focused } || focused == "all:${row.key}" }?.key
+    val focusedRow = shelves.indexOfFirst { row -> row.items.any { it.key == focused } || focused == "all:${row.key}" }
+    val activeRow = shelves.getOrNull(focusedRow)?.key
+    val scrolled by remember(scroll) { derivedStateOf { scroll.value > 0 } }
     val current = liveItems.firstOrNull { it.key == focused }?.channel
     val preview = rememberCatalogVideoPreview(current, previewEnabled && allowFocusRestore,
         scroll.isScrollInProgress, resolvePreview, previewSoundEnabled)
@@ -208,6 +215,10 @@ internal fun HomeScreen(
             }
             shelves.forEachIndexed { index, shelf ->
                 key(shelf.key) {
+                    var requested by remember { mutableStateOf(false) }
+                    val artwork = requested || needsHomeArtwork(index, focusedRow, scrolled)
+                    // Retain already requested artwork on Back and when the rail takes focus.
+                    if (artwork && !requested) SideEffect { requested = true }
                     if (index > 0) Spacer(Modifier.height(24.dp))
                     // The initial viewport ends after the first row even if the expanding rail narrows its cards.
                     Column(Modifier.fillMaxWidth().heightIn(min = if (index == 0) firstShelfHeight else 0.dp).onPlaced {
@@ -228,7 +239,7 @@ internal fun HomeScreen(
                             shelf.items.forEach { item ->
                                 key(item.key) {
                                     HomeCard(item, Modifier.weight(1f), actions, shelf.key == "games",
-                                        preview?.takeIf { it.channelId == item.channel?.id }, motion)
+                                        preview?.takeIf { it.channelId == item.channel?.id }, motion, artwork)
                                 }
                             }
                             repeat(shelf.columns - shelf.items.size) { Spacer(Modifier.weight(1f)) }
@@ -338,16 +349,17 @@ internal fun homeViewerCount(viewers: Int): String = when {
 @Composable
 private fun HomeCard(
     item: ShelfItem, modifier: Modifier, actions: HomeActions, poster: Boolean,
-    preview: CatalogPreview?, motion: Boolean,
+    preview: CatalogPreview?, motion: Boolean, artwork: Boolean,
 ) {
     val focused = item.key == actions.selected
+    val avatar = if (artwork) item.avatar else ""
     val description = listOf(item.title, item.subtitle, item.badge).filter { it.isNotBlank() }.joinToString(", ")
     Column(modifier.homeTarget(actions, item.key, description, item.details, item.open)) {
         Box(Modifier.fillMaxWidth().aspectRatio(if (poster) .75f else 16f / 9f)) {
             Box(Modifier.matchParentSize().clip(RoundedCornerShape(10.dp)).background(TvColors.Surface)) {
                 var loaded by remember(item.image) { mutableStateOf(false) }
-                if (!loaded) ChannelBackdrop(item.subtitle.ifBlank { item.title }, item.avatar)
-                if (item.image.isNotBlank()) AsyncImage(item.image, null, Modifier.fillMaxSize(),
+                if (artwork && !loaded) ChannelBackdrop(item.subtitle.ifBlank { item.title }, avatar)
+                if (artwork && item.image.isNotBlank()) AsyncImage(item.image, null, Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop, onSuccess = { loaded = true }, onError = { loaded = false })
                 if (preview != null) CatalogVideoPreview(preview, Modifier.fillMaxSize(), motion)
                 if (item.progress > 0f) {
@@ -371,7 +383,7 @@ private fun HomeCard(
         Spacer(Modifier.height(9.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (item.channel != null || item.avatar.isNotBlank()) {
-                HomeAvatar(item.channel?.name ?: item.subtitle, item.avatar, Modifier.size(28.dp))
+                HomeAvatar(item.channel?.name ?: item.subtitle, avatar, Modifier.size(28.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(item.title, color = TvColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,

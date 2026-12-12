@@ -122,9 +122,13 @@ class TwitchRepository(
 
     suspend fun liveMessage(login: String): String = ChannelExtras.liveMessage(login, ::gql)
 
-    suspend fun videos(login: String): List<Video> {
+    suspend fun videos(login: String): List<Video> = videoPage(login, 30)
+
+    internal suspend fun homeVideos(login: String): List<Video> = videoPage(login, HOME_VIDEOS_PER_CHANNEL)
+
+    private suspend fun videoPage(login: String, count: Int): List<Video> {
         val user = gql(
-            "query(\$login:String!) { user(login:\$login) { videos(first:30,sort:TIME) { edges { node { id title lengthSeconds previewThumbnailURL(width:640,height:360) viewCount createdAt } } } } }",
+            "query(\$login:String!) { user(login:\$login) { videos(first:$count,sort:TIME) { edges { node { id title lengthSeconds previewThumbnailURL(width:640,height:360) viewCount createdAt } } } } }",
             JSONObject().put("login", login),
         ).optJSONObject("user") ?: throw TwitchException(TwitchError.UNAVAILABLE)
         return TwitchJson.nodes(user.optJSONObject("videos")).map { vod(it, login) }

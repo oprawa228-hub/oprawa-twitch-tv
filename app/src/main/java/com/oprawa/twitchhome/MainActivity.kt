@@ -38,6 +38,7 @@ import com.oprawa.twitchhome.playback.PlaybackPolicy
 import com.oprawa.twitchhome.settings.SettingsStore
 import com.oprawa.twitchhome.ui.*
 import com.oprawa.twitchhome.update.UpdateInstaller
+import com.oprawa.twitchhome.update.ReleaseMonitor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -58,7 +59,18 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 var resume by remember { mutableStateOf(pending) }
-                if (resume != null) ReleaseScreen(resume) { resume = null } else TwitchApp()
+                val monitor = remember { ReleaseMonitor(applicationContext) }
+                CompositionLocalProvider(LocalReleaseMonitor provides monitor) {
+                    if (resume != null) ReleaseScreen(resume) { resume = null } else {
+                        LaunchedEffect(monitor.enabled) {
+                            if (monitor.enabled) {
+                                kotlinx.coroutines.delay(5000)
+                                monitor.checkIfDue()
+                            }
+                        }
+                        TwitchApp()
+                    }
+                }
             }
         }
     }
@@ -274,7 +286,7 @@ private fun TwitchApp() {
                 "recordings" -> {
                     if (!signedIn) {
                         val sources = homeChannels.ifEmpty { repository.streams() }
-                        val rows = homeArchive.ifEmpty { recentBroadcasts(sources,repository::videos) }
+                        val rows = homeArchive.ifEmpty { recentBroadcasts(sources,repository::homeVideos) }
                         return@CatalogPager CatalogPage(rows.distinctBy{it.id}.map { CatalogItem.Recording(it) },null)
                     }
                     if (after == null) recordingChannels = currentFollowing.channels
@@ -337,8 +349,9 @@ private fun TwitchApp() {
             homeGames=optionalRows { if(authState.loggedIn) HelixCatalogRepository(auth::helixGet).categoriesPage().items else repository.categories() }
         }
         if(homeArchive.isEmpty()) launch {
-            homeArchive=recentBroadcasts(channels) { login ->
-                if(authState.loggedIn) HelixCatalogRepository(auth::helixGet).videosPage(login).items else repository.videos(login)
+            val catalog = if (authState.loggedIn) HelixCatalogRepository(auth::helixGet) else null
+            homeArchive=recentChannelBroadcasts(channels) { channel ->
+                catalog?.homeVideos(channel) ?: repository.homeVideos(channel.login)
             }
         }
     }
@@ -515,8 +528,9 @@ private fun TwitchApp() {
                     if (updated.isNotEmpty()) homeGames = updated
                 }
                 launch {
-                    val updated = recentBroadcasts(fresh) { login ->
-                        if(authState.loggedIn) HelixCatalogRepository(auth::helixGet).videosPage(login).items else repository.videos(login)
+                    val catalog = if (authState.loggedIn) HelixCatalogRepository(auth::helixGet) else null
+                    val updated = recentChannelBroadcasts(fresh) { channel ->
+                        catalog?.homeVideos(channel) ?: repository.homeVideos(channel.login)
                     }
                     if (updated.isNotEmpty()) homeArchive = updated
                 }

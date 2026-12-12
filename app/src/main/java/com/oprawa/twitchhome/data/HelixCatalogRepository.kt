@@ -96,9 +96,21 @@ class HelixCatalogRepository(
             end.takeIf { it < channels.size }?.toString())
     }
 
-    suspend fun videosPage(login: String, after: String? = null): CatalogPage<Video> {
-        val parameters = pageParameters(30, after).apply {
-            put("user_id", userId(login))
+    suspend fun videosPage(login: String, after: String? = null): CatalogPage<Video> =
+        videoPage(login, userId(login), 30, after)
+
+    internal suspend fun homeVideos(channel: Channel): List<Video> {
+        if (channel.login.isBlank()) throw TwitchException(TwitchError.UNAVAILABLE)
+        // Stream snapshots include the broadcaster ID. Legacy rows may store a login in its place.
+        val id = channel.id.takeIf {
+            it != channel.login && it.isNotEmpty() && it.first() in '1'..'9' && it.all { c -> c in '0'..'9' }
+        } ?: userId(channel.login)
+        return videoPage(channel.login, id, HOME_VIDEOS_PER_CHANNEL, null).items
+    }
+
+    private suspend fun videoPage(login: String, id: String, count: Int, after: String?): CatalogPage<Video> {
+        val parameters = pageParameters(count, after).apply {
+            put("user_id", id)
             put("sort", "time")
             put("type", "all")
         }

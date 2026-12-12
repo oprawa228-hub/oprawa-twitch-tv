@@ -88,7 +88,8 @@ internal fun ChatSettingsControls(
                 Link("NOTIFICATIONS", "Уведомления", summary = enabledLabel(settings.followNotificationsEnabled)) {
                     state.open(SettingsEditorPage.NOTIFICATIONS)
                 }
-                if (onAbout != null) Link("ABOUT", "О приложении", summary = BuildConfig.VERSION_NAME, action = onAbout)
+                if (onAbout != null) Link("ABOUT", "О приложении",
+                    summary = LocalReleaseMonitor.current?.available?.let { "Доступна $it" } ?: BuildConfig.VERSION_NAME, action = onAbout)
             }
             SettingsEditorPage.ABOUT -> {
                 if (onAbout != null) Link("LICENSES", "Авторы и лицензии", first = true, action = onAbout)

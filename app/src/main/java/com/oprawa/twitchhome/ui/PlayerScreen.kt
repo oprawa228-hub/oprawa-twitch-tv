@@ -29,9 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import coil3.compose.AsyncImage
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -57,6 +55,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
@@ -68,6 +67,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,6 +95,7 @@ private val PlayerPanel get() = TvColors.Surface
 private val PlayerFocus get() = TvColors.Focus
 private val PlayerText get() = TvColors.Text
 private val PlayerMuted get() = TvColors.Muted
+private val PlayerHeading = TextStyle(shadow = Shadow(Color(0xA0000000), Offset(0f, 2f), 9f))
 
 private enum class HudControl { Rewind, PlayPause, Forward, Speed, Quality, Chat, Theater, Clock, Channel, Sound, Options }
 
@@ -380,8 +381,9 @@ fun PlayerScreen(
             } else if (hudChromeVisible) {
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                     0f to Color.Black.copy(alpha=.55f), .19f to Color.Transparent,
-                    .40f to Color.Transparent, .67f to Color.Black.copy(alpha=.48f),
-                    .90f to Color.Black.copy(alpha=.80f), 1f to Color.Black.copy(alpha=.94f))))
+                    .34f to Color.Transparent, .53f to Color.Black.copy(alpha=.38f),
+                    .68f to Color.Black.copy(alpha=.64f), .90f to Color.Black.copy(alpha=.82f),
+                    1f to Color.Black.copy(alpha=.94f))))
                 val edge = if (maxWidth < 810.dp) 28.dp else 38.dp
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .onSizeChanged { hudHeight=with(density) { it.height.toDp() } }
@@ -391,22 +393,17 @@ fun PlayerScreen(
                         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically,
                             horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                             val name = channelName.ifBlank { subtitle }
-                            if (avatarUrl.isNotBlank()) AsyncImage(model=avatarUrl, contentDescription=null,
-                                modifier=Modifier.size(30.dp).clip(CircleShape).background(TvColors.Raised),
-                                contentScale=ContentScale.Crop)
-                            else if (name.isNotBlank()) Box(Modifier.size(30.dp)
-                                .background(Color(0xFF493669), CircleShape), contentAlignment=Alignment.Center) {
-                                Text(name.take(1).uppercase(Locale.ROOT), color=PlayerText, fontSize=15.sp,
-                                    fontWeight=FontWeight.Bold)
-                            }
-                            if (name.isNotBlank()) Text(name, color=PlayerText, fontSize=16.sp,
-                                fontWeight=FontWeight.SemiBold, maxLines=1, overflow=TextOverflow.Ellipsis)
-                            if (category.isNotBlank()) Text("·  $category", color=Color(0xFFD4D4DB),
+                            if (avatarUrl.isNotBlank() || name.isNotBlank())
+                                HomeAvatar(name, avatarUrl, Modifier.size(32.dp)
+                                    .border(1.dp, Color.White.copy(alpha=.22f), CircleShape))
+                            if (name.isNotBlank()) Text(name, color=PlayerText, fontSize=17.sp, style=PlayerHeading,
+                                fontWeight=FontWeight.Bold, maxLines=1, overflow=TextOverflow.Ellipsis)
+                            if (category.isNotBlank()) Text("·  $category", color=Color(0xFFE2E2E9), style=PlayerHeading,
                                 fontSize=14.sp, maxLines=1, overflow=TextOverflow.Ellipsis,
                                 modifier=Modifier.weight(1f, fill=false))
                         }
-                        Text(title, color=PlayerText, fontSize=if (showSideChat) 24.sp else 27.sp,
-                            fontWeight=FontWeight.SemiBold, lineHeight=32.sp, maxLines=2,
+                        Text(title, color=PlayerText, style=PlayerHeading, fontSize=if (showSideChat) 24.sp else 27.sp,
+                            fontWeight=FontWeight.Bold, lineHeight=32.sp, maxLines=2,
                             overflow=TextOverflow.Ellipsis, modifier=Modifier.padding(top=7.dp))
                     }
                     if (state.isLive) LiveProgress(viewers, state.showPauseAction)
@@ -507,7 +504,8 @@ fun PlayerScreen(
                     } else when (focusedControl) {
                         HudControl.Channel -> "Канал"
                         HudControl.Rewind -> "Назад на 10 секунд"
-                        HudControl.PlayPause -> ""
+                        HudControl.PlayPause -> if (state.showPauseAction) "Пауза"
+                            else if (state.isLive) "К эфиру" else "Воспроизвести"
                         HudControl.Forward -> "Вперёд на 10 секунд"
                         HudControl.Speed -> "Скорость · ${VodPlaybackSpeed.label(state.playbackSpeed).replace('.', ',')}"
                         HudControl.Quality -> "Качество · ${state.activeQuality.ifBlank { "Авто" }}"
@@ -525,7 +523,7 @@ fun PlayerScreen(
                             focusedControl == HudControl.Clock || focusedControl == HudControl.Channel -> TextAlign.Start
                         else -> TextAlign.End
                     }
-                    Text(caption, color = PlayerText, fontSize = 13.sp, maxLines = 1,
+                    Text(caption, color = PlayerText, fontSize = 13.sp, fontWeight=FontWeight.Medium, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, textAlign = captionAlignment,
                         modifier = Modifier.fillMaxWidth().padding(top=4.dp).heightIn(min = 20.dp))
                 }
@@ -649,7 +647,8 @@ private fun VodProgress(state: PlaybackState, targetMs: Long?, enabled: Boolean,
                 drawLine(PlaybackPurple,Offset(start,y),Offset(x(shown),y),thickness,cap)
                 if(targetMs!=null) drawCircle(Color.White,3.dp.toPx(),Offset(x(state.positionMs),y))
                 if(focused) drawCircle(PlaybackPurple.copy(alpha=.58f),11.dp.toPx(),Offset(x(shown),y))
-                drawCircle(Color.White,(if(focused) 8.dp else 5.dp).toPx(),Offset(x(shown),y))
+                drawCircle(if (focused) Color.White else PlaybackPurple,
+                    (if(focused) 8.dp else 6.dp).toPx(),Offset(x(shown),y))
             }
             Text(if(state.durationMs>0) timeText(state.durationMs) else "—", color=PlayerText,
                 fontSize=14.sp, fontWeight=FontWeight.SemiBold)
@@ -664,17 +663,22 @@ private fun LiveProgress(viewers: Int?, playing: Boolean) {
     // A sliding HLS window position is not the stream's age and cannot be used as a clock.
     Row(Modifier.fillMaxWidth().heightIn(min=32.dp), horizontalArrangement=Arrangement.spacedBy(12.dp),
         verticalAlignment=Alignment.CenterVertically) {
-        Text(if (playing) "В эфире" else "Пауза", color=PlayerText, fontSize=14.sp, fontWeight=FontWeight.SemiBold)
+        Text(if (playing) "В эфире" else "Пауза", color=Color.White, fontSize=13.sp,
+            lineHeight=17.sp, fontWeight=FontWeight.Bold,
+            modifier=Modifier.background(if (playing) Color(0xFFC3223C) else Color(0xFF414149), CircleShape)
+                .padding(horizontal=10.dp, vertical=3.dp))
         Canvas(Modifier.weight(1f).height(24.dp)) {
-            val edge = Offset(size.width-5.dp.toPx(), size.height/2)
+            val edge = Offset(size.width-6.dp.toPx(), size.height/2)
             drawLine(if (playing) PlaybackPurple else Color.White.copy(alpha=.62f),
                 Offset(0f, edge.y), edge, 4.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
-            drawCircle(if (playing) PlaybackPurple else Color.White,5.dp.toPx(),edge)
+            drawCircle(if (playing) PlaybackPurple else Color.White,6.dp.toPx(),edge)
         }
         if (viewers != null) {
             Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(7.dp).background(Color(0xFFFF354B),CircleShape))
-                Text(viewerLabel(viewers), color=PlayerText, fontSize=14.sp, fontWeight=FontWeight.SemiBold)
+                PlayerGlyph(PlayerGlyph.VIEWERS, PlayerText)
+                val count = if (viewers < 1_000) viewerLabel(viewers) else homeViewerCount(viewers) + " зрителей"
+                Text(count, color=PlayerText, fontSize=14.sp, fontWeight=FontWeight.SemiBold,
+                    modifier=Modifier.semantics { contentDescription=viewerLabel(viewers) })
             }
         }
     }
@@ -692,7 +696,11 @@ private fun PlayerAction(label: String, modifier: Modifier = Modifier,
     val buttonShape = if (hasIcon) CircleShape else TvShapes.Control
     val buttonExtent = when {
         prominent -> Modifier.size(56.dp)
-        badge != null -> Modifier.height(iconSize).width(iconSize + if (iconSize < 38.dp) 9.dp else 18.dp)
+        badge != null -> Modifier.height(iconSize).width(iconSize + when {
+            iconSize < 38.dp -> 9.dp
+            icon == PlayerGlyph.QUALITY && iconSize >= 44.dp -> 28.dp
+            else -> 18.dp
+        })
         hasIcon -> Modifier.size(iconSize)
         else -> Modifier
     }
@@ -738,7 +746,7 @@ private fun PlayerAction(label: String, modifier: Modifier = Modifier,
                 else -> PlayerText
             }
             if (badge != null) {
-                Text(badge, color=color, fontSize=(if (iconSize < 38.dp) 11 else 13).sp,
+                Text(badge, color=color, fontSize=(if (iconSize < 38.dp) 11 else 14).sp,
                     lineHeight=16.sp, fontWeight=FontWeight.SemiBold, maxLines=1,
                     overflow=TextOverflow.Ellipsis)
             } else if (icon != null) PlayerGlyph(icon, color, prominent)

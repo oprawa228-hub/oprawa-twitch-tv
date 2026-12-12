@@ -30,11 +30,45 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import com.oprawa.twitchhome.BuildConfig
 import com.oprawa.twitchhome.R
+import com.oprawa.twitchhome.update.ReleaseMonitor
+import com.oprawa.twitchhome.update.releaseNotes
 
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal val LocalReleaseMonitor = staticCompositionLocalOf<ReleaseMonitor?> { null }
+
+@Composable
+internal fun WhatsNew(tag: String? = null, onBack: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val installed = BuildConfig.VERSION_NAME
+    val focus = remember { FocusRequester() }
+    val notes by produceState<List<String>?>(null, tag) {
+        value = releaseNotes(context, installed, tag) ?: emptyList()
+    }
+    BackHandler(onBack = onBack)
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    SettingsDetailPage("Что нового в ${tag?.removePrefix("v") ?: installed.removeSuffix("-dev")}") {
+        Column(Modifier.fillMaxWidth().background(TvColors.Surface, TvShapes.Panel).padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val rows = notes
+            when {
+                rows == null -> Text("Загружаем описание…", color = TvColors.Muted, fontSize = 18.sp)
+                rows.isEmpty() -> Text("Описание недоступно. Его можно открыть по QR-коду на экране обновлений.",
+                    color = TvColors.Muted, fontSize = 18.sp)
+                else -> rows.forEach { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text("•", color = TvColors.Link, fontSize = 20.sp)
+                        Text(line, color = TvColors.Text, fontSize = 18.sp, lineHeight = 24.sp)
+                    }
+                }
+            }
+        }
+        TvAction("Назад", onBack, Modifier.focusRequester(focus))
+    }
+}
 
 private enum class LicenseDocument(val title: String, val asset: String) {
     Notices("Сторонние компоненты", "THIRD_PARTY_NOTICES.txt"),
@@ -47,10 +81,18 @@ fun AuthorScreen(onBack: () -> Unit) {
     var lastDocument by remember { mutableStateOf<LicenseDocument?>(null) }
     var checking by remember { mutableStateOf(false) }
     val updateFocus = remember { FocusRequester() }
+    val notesFocus = remember { FocusRequester() }
+    var reading by remember { mutableStateOf(false) }
+    var returnToNotes by remember { mutableStateOf(false) }
+    val monitor = LocalReleaseMonitor.current
     val noticesFocus = remember { FocusRequester() }
     val licenseFocus = remember { FocusRequester() }
     if (checking) {
         ReleaseScreen { checking = false }
+        return
+    }
+    if (reading) {
+        WhatsNew { reading = false; returnToNotes = true }
         return
     }
     val opened = document
@@ -73,7 +115,10 @@ fun AuthorScreen(onBack: () -> Unit) {
         DocumentReader(opened.title, displayed) { document = null }
     } else {
         LaunchedEffect(Unit) {
-            when (lastDocument) {
+            if (returnToNotes) {
+                notesFocus.requestFocus()
+                returnToNotes = false
+            } else when (lastDocument) {
                 null -> updateFocus.requestFocus()
                 LicenseDocument.Notices -> noticesFocus.requestFocus()
                 LicenseDocument.License -> licenseFocus.requestFocus()
@@ -90,14 +135,22 @@ fun AuthorScreen(onBack: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Twitch · Oprawa TV", color = TvColors.Link, fontSize = 16.sp)
                     Text("Версия ${BuildConfig.VERSION_NAME}", color = TvColors.Text, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Независимое приложение для просмотра Twitch на Android TV.",
+                    Text(monitor?.available?.let { "Доступно обновление до версии $it" }
+                        ?: if (monitor?.enabled == true) "Проверяем обновления при запуске раз в сутки."
+                        else "Проверить обновления можно вручную.",
                         color = TvColors.Muted, fontSize = 18.sp)
                 }
             }
-            TvAction("Проверить обновления", {
-                lastDocument = null
-                checking = true
-            }, Modifier.focusRequester(updateFocus))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvAction("Проверить обновления", {
+                    lastDocument = null
+                    checking = true
+                }, Modifier.focusRequester(updateFocus))
+                TvAction("Что нового", { reading = true }, Modifier.focusRequester(notesFocus))
+                if (monitor != null) {
+                    TvAction("Автопроверка · " + if (monitor.enabled) "Вкл." else "Выкл.", monitor::toggle)
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvAction(LicenseDocument.Notices.title, {
                     lastDocument = LicenseDocument.Notices

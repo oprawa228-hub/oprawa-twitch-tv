@@ -43,7 +43,7 @@ private data class Bytes(val done: Long, val total: Long?) {
 @Composable
 internal fun ReleaseScreen(
     resume: ReadyUpdate? = null,
-    check: suspend () -> ReleaseCheck = { ReleaseChecker.check(BuildConfig.VERSION_NAME) },
+    check: (suspend () -> ReleaseCheck)? = null,
     download: (suspend (ReleaseCheck.Published, (Long, Long?) -> Unit) -> File)? = null,
     onBack: () -> Unit,
 ) {
@@ -63,6 +63,10 @@ internal fun ReleaseScreen(
     val mainFocus = remember { FocusRequester() }
     val backFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
+    val notesFocus = remember { FocusRequester() }
+    val monitor = LocalReleaseMonitor.current
+    var reading by remember { mutableStateOf(false) }
+    var restoreNotesFocus by remember { mutableStateOf(false) }
     val release = (result as? ReleaseCheck.Published)?.takeIf { it.status == VersionStatus.UPDATE_AVAILABLE }
     val downloading = stage == Step.Download || stage == Step.Check
     val waiting = stage == Step.Launch || stage == Step.Permission
@@ -173,7 +177,7 @@ internal fun ReleaseScreen(
             UpdateInstaller.forget(app)
             acquire(resume.release, resume)
         } else {
-            result = check()
+            result = check?.invoke() ?: monitor?.manual() ?: ReleaseChecker.check(BuildConfig.VERSION_NAME)
             stage = Step.Idle
         }
     }
@@ -188,6 +192,19 @@ internal fun ReleaseScreen(
         }
     }
 
+    if (reading) {
+        WhatsNew(release?.tag) {
+            reading = false
+            restoreNotesFocus = true
+        }
+        return
+    }
+    LaunchedEffect(Unit) {
+        if (restoreNotesFocus) {
+            notesFocus.requestFocus()
+            restoreNotesFocus = false
+        }
+    }
     SettingsDetailPage("Обновления") {
         Row(
             Modifier.fillMaxWidth().background(TvColors.Surface, TvShapes.Panel).padding(24.dp),
@@ -271,6 +288,9 @@ internal fun ReleaseScreen(
                         result = null
                         attempt++
                     }, Modifier.focusRequester(retryFocus))
+                }
+                if (result is ReleaseCheck.Published) {
+                    TvAction("Что нового", { reading = true }, Modifier.focusRequester(notesFocus))
                 }
             }
         }

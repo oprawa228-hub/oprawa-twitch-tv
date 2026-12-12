@@ -286,7 +286,16 @@ fun NavigationRail(
                     true
                 }
                 else -> false
-            } }) { ink -> RailIcon("settings", ink) }
+            } }) { ink ->
+                Box(contentAlignment = Alignment.Center) {
+                    RailIcon("settings", ink)
+                    if (LocalReleaseMonitor.current?.available != null) {
+                        Box(Modifier.align(Alignment.TopEnd).offset(5.dp, (-4).dp).size(11.dp)
+                            .background(TvColors.Link, CircleShape).border(1.5.dp, TvColors.Background, CircleShape)
+                            .semantics { contentDescription = "Доступно обновление" })
+                    }
+                }
+            }
     }
     }
 }

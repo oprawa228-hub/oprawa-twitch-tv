@@ -50,7 +50,11 @@ internal fun parseLatestRelease(code: Int, location: String?, installed: String)
     return ReleaseCheck.Published(tag, status)
 }
 
-/** A manual, unauthenticated check. No Twitch client, cookies, credentials or automatic downloads. */
+internal fun cachedUpdate(tag: String?, installed: String): ReleaseCheck.Published? =
+    (parseLatestRelease(302, TAG_URL + tag, installed) as? ReleaseCheck.Published)
+        ?.takeIf { it.status == VersionStatus.UPDATE_AVAILABLE }
+
+/** Unauthenticated check. No Twitch client, cookies, credentials or automatic downloads. */
 internal object ReleaseChecker {
     private val http = OkHttpClient.Builder()
         .callTimeout(12, TimeUnit.SECONDS)

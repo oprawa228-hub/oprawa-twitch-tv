@@ -36,14 +36,21 @@ internal fun homeStreams(following: List<Channel>, recommendations: List<Channel
         addAll(rest)
     }
 
+internal const val HOME_VIDEOS_PER_CHANNEL = 5
+
 internal suspend fun recentBroadcasts(
     channels: List<Channel>,
     load: suspend (String) -> List<Video>,
+): List<Video> = recentChannelBroadcasts(channels) { load(it.login) }
+
+internal suspend fun recentChannelBroadcasts(
+    channels: List<Channel>,
+    load: suspend (Channel) -> List<Video>,
 ): List<Video> = coroutineScope {
     val pages = channels.distinctBy { it.login }.take(4).map { channel ->
-        async { optionalRows { load(channel.login) }.filter { it.kind == "vod" }.take(5) }
+        async { optionalRows { load(channel) }.filter { it.kind == "vod" }.take(HOME_VIDEOS_PER_CHANNEL) }
     }.awaitAll()
-    (0 until 5).flatMap { i -> pages.mapNotNull { it.getOrNull(i) } }.distinctBy { it.id }
+    (0 until HOME_VIDEOS_PER_CHANNEL).flatMap { i -> pages.mapNotNull { it.getOrNull(i) } }.distinctBy { it.id }
 }
 
 /** No resolved media links or credentials. Public poster URLs are stripped of their query strings. */

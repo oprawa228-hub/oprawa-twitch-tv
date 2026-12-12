@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -29,9 +28,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -44,7 +43,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import androidx.tv.material3.LocalTextStyle
-import coil3.compose.AsyncImage
 import com.oprawa.twitchhome.data.Channel
 import kotlinx.coroutines.delay
 import kotlin.math.cos
@@ -99,7 +97,7 @@ internal fun CatalogNavigationLayout(
     }
 }
 
-/** Search above the library, followed channels below it, Settings alone at the bottom. */
+/** Search above the library, confirmed live channels below it, Settings alone at the bottom. */
 @Composable
 fun NavigationRail(
     selected: String,
@@ -113,7 +111,6 @@ fun NavigationRail(
     onChannelSelect: (Channel) -> Unit = {},
     onChannelDetails: (Channel) -> Unit = {},
     onChannelFocusChanged: (String?) -> Unit = {},
-    rankedOfflineLogins: List<String> = emptyList(),
     allowExpand: Boolean = true,
     animationsEnabled: Boolean = true,
     needsInitialFocus: Boolean = false,
@@ -126,28 +123,32 @@ fun NavigationRail(
     val motion = rememberPreviewMotionEnabled(animationsEnabled)
     val openWidth = expandedRailWidth
     val width = animateDpAsState(if (expanded) openWidth else compactRailWidth,
-        animationSpec = if (motion) tween(160) else snap(), label = "navigation width")
+        animationSpec = if (motion) tween(if (expanded) 185 else 145) else snap(), label = "navigation width")
     val labelsVisible by remember { derivedStateOf { width.value > compactRailWidth } }
-    val labelWidth = openWidth - 80.dp
-    var focusedKey by remember { mutableStateOf<String?>(null) }
-    val channelsById = remember(following.channels) { following.channels.associateBy { it.id } }
-    val preferredIds = remember(following.channels, rankedOfflineLogins, following.favoriteIds) {
-        val offlineByLogin = following.channels.filterNot { it.live }.associateBy { it.login }
-        val rankedOffline = rankedOfflineLogins.mapNotNull(offlineByLogin::get)
-        (following.favoriteIds.filter { it in channelsById } +
-            following.channels.filter { it.live }.map { it.id } +
-            (rankedOffline + offlineByLogin.values).map { it.id }).distinct()
+    // Derive text opacity from the same edge that moves the catalog. A quick reversal
+    // never starts a second transition, changes row bounds or delays accepting input.
+    val labelModifier = Modifier.revealedTextWidth(openWidth - 80.dp).graphicsLayer {
+        val progress = (width.value - compactRailWidth) / (openWidth - compactRailWidth)
+        alpha = ((progress - .15f) / .70f).coerceIn(0f, 1f)
     }
-    // Keep existing D-pad targets in place while focused, but render current metadata.
+    var focusedKey by remember { mutableStateOf<String?>(null) }
+    val channelsById = remember(following.channels, following.unknownStatusIds) {
+        following.channels.filter { it.live && it.id !in following.unknownStatusIds }.associateBy { it.id }
+    }
+    // Freeze the relative order within each group while navigating. Newly live favorites
+    // take priority over other shortcuts, but a polling reorder never moves the current row.
     var order by remember(following.signedIn, accountName) { mutableStateOf<List<String>>(emptyList()) }
-    val channelIds = remember(expanded, order, channelsById, preferredIds, capacity) {
-        (if (expanded && order.isNotEmpty()) {
-            order.filter { it in channelsById } + preferredIds.filterNot { it in order }
-        } else preferredIds).take(capacity)
+    val channelIds = remember(railFocused, order, following.channels, following.unknownStatusIds, following.favoriteIds, capacity) {
+        val live = channelsById.keys
+        val stable = if (railFocused) order.filter { it in live } else emptyList()
+        val favorites = following.favoriteIds.filter { it in live }
+        val candidates = (stable + favorites + live).distinct()
+        val (pinned, others) = candidates.partition { it in following.favoriteIds }
+        (pinned + others).take(capacity)
     }
     val channels = channelIds.mapNotNull(channelsById::get)
     val focusedChannelId = focusedKey?.takeIf { it.startsWith("live:") }?.removePrefix("live:")
-    val removedIndex = if (expanded && focusedChannelId != null && focusedChannelId !in channelIds) {
+    val removedIndex = if (railFocused && focusedChannelId != null && focusedChannelId !in channelIds) {
         order.indexOf(focusedChannelId)
     } else -1
     val requesterCache = remember { mutableMapOf<String, FocusRequester>() }
@@ -168,10 +169,12 @@ fun NavigationRail(
     fun focusChannel(id: String) {
         currentRequesters["live:$id"]?.requestFocus()
     }
-    SideEffect { order = channelIds }
-    LaunchedEffect(channelIds) {
+    SideEffect {
+        order = channelIds
+        // The removed node relinquishes focus during apply. Restore it to the same slot
+        // before a new frame can collapse the rail or hand input to the catalog.
         if (removedIndex >= 0) {
-            if (channels.isEmpty()) requesters.getValue("following").requestFocus()
+            if (channels.isEmpty()) requesters.getValue("settings").requestFocus()
             else focusChannel(channelIds[removedIndex.coerceAtMost(channelIds.lastIndex)])
         }
     }
@@ -209,7 +212,7 @@ fun NavigationRail(
         .focusGroup().padding(horizontal = 10.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         entries.forEachIndexed { index, entry ->
-            RailRow(entry.label, entry.key == selected, labelsVisible, labelWidth,
+            RailRow(entry.label, entry.key == selected, labelsVisible, labelModifier,
                 modifier = Modifier.focusRequester(requesters.getValue(entry.key)),
                 onFocused = { focusedKey = entry.key; onChannelFocusChanged(null) },
                 onPreview = { if (entry.key != "search") onPreview(entry.key) },
@@ -231,23 +234,23 @@ fun NavigationRail(
                     }
                 }) { ink -> RailIcon(entry.key, ink) }
         }
-        Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp).height(1.dp).background(TvColors.Border))
         if (channels.isNotEmpty()) {
+            Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp).height(1.dp).background(TvColors.Border))
             Column(modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 channels.forEachIndexed { index, channel ->
                     androidx.compose.runtime.key(channel.id) {
-                    val knownStatus = channel.id !in following.unknownStatusIds
-                    RailRow(channel.name, selected == "live:${channel.id}", labelsVisible, labelWidth,
+                    RailRow(channel.name, selected == "live:${channel.id}", labelsVisible, labelModifier,
                         modifier = Modifier.focusRequester(requesters.getValue("live:${channel.id}")),
-                        description = when {
-                            !knownStatus -> "${channel.name}, статус неизвестен"
-                            channel.live -> "${channel.name}, в эфире, ${viewerLabel(channel.viewers)}"
-                            else -> "${channel.name}, офлайн"
+                        description = "${channel.name}, в эфире, ${viewerLabel(channel.viewers)}",
+                        detail = when {
+                            channel.viewers <= 0 -> "В эфире"
+                            channel.viewers < 1_000 -> viewerLabel(channel.viewers)
+                            else -> "${homeViewerCount(channel.viewers)} зрителей"
                         },
                         onFocused = { focusedKey = "live:${channel.id}"; onChannelFocusChanged(channel.id) },
-                        onPreview = { onChannelPreview(channel) }, previewDelay = 250, previewKey = channel.live,
-                        onSelect = { if (channel.live) onChannelSelect(channel) else onChannelDetails(channel) },
+                        onPreview = { onChannelPreview(channel) }, previewDelay = 250,
+                        onSelect = { onChannelSelect(channel) },
                         onLongSelect = { onChannelDetails(channel) },
                         onDirection = { direction ->
                             when {
@@ -263,19 +266,12 @@ fun NavigationRail(
                                 }
                                 else -> false
                             }
-                        }) { _ -> RailChannelAvatar(channel, channel.id in following.favoriteIds, knownStatus) }
+                        }) { _ -> RailChannelAvatar(channel, channel.id in following.favoriteIds) }
                     }
                 }
             }
-        } else Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
-            if (labelsVisible) Text(when {
-                !following.signedIn -> "Войдите в Twitch в настройках"
-                following.error != null -> "Каналы пока недоступны"
-                following.loading || !following.initialized -> "Загрузка каналов…"
-                else -> "Нет подписок"
-            }, modifier = Modifier.revealedTextWidth(openWidth - 40.dp), color = TvColors.Muted, fontSize = 12.sp, lineHeight = 17.sp)
-        }
-        RailRow("Настройки", selected == "settings", labelsVisible, labelWidth,
+        } else Spacer(Modifier.weight(1f))
+        RailRow("Настройки", selected == "settings", labelsVisible, labelModifier,
             modifier = Modifier.focusRequester(requesters.getValue("settings")),
             onFocused = { focusedKey = "settings"; onChannelFocusChanged(null) }, onPreview = {},
             onSelect = { onSelect("settings") },
@@ -301,39 +297,48 @@ fun NavigationRail(
 }
 
 @Composable
-private fun RailRow(label: String, active: Boolean, labelsVisible: Boolean, labelWidth: Dp, modifier: Modifier,
-    description: String = label, previewDelay: Long = 120, previewKey: Any? = null, onFocused: () -> Unit,
+private fun RailRow(label: String, active: Boolean, labelsVisible: Boolean, labelModifier: Modifier, modifier: Modifier,
+    description: String = label, detail: String? = null, previewDelay: Long = 120, onFocused: () -> Unit,
     onPreview: () -> Unit, onSelect: () -> Unit, onLongSelect: (() -> Unit)? = null,
     onDirection: (Int) -> Boolean, icon: @Composable (Color) -> Unit) {
     var focused by remember { mutableStateOf(false) }
     var longActivated by remember { mutableStateOf(false) }
+    var pressedKey by remember { mutableIntStateOf(AndroidKeyEvent.KEYCODE_UNKNOWN) }
     val preview by rememberUpdatedState(onPreview)
-    LaunchedEffect(focused, previewKey) { if (focused) { delay(previewDelay); preview() } }
-    val ink = when { focused -> TvColors.Background; active -> TvColors.Text; else -> TvColors.Text }
+    LaunchedEffect(focused) { if (focused) { delay(previewDelay); preview() } }
+    val ink = if (focused) TvColors.Background else TvColors.Text
     Row(modifier.fillMaxWidth().height(42.dp)
         .focusProperties { left = FocusRequester.Cancel }
         .onFocusChanged {
             focused = it.isFocused
-            if (it.isFocused) onFocused() else longActivated = false
+            if (it.isFocused) onFocused() else {
+                longActivated = false
+                pressedKey = AndroidKeyEvent.KEYCODE_UNKNOWN
+            }
         }
         .onPreviewKeyEvent { event ->
             val key = event.nativeKeyEvent
             when (key.keyCode) {
-                AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    if (key.action == AndroidKeyEvent.ACTION_DOWN && key.repeatCount == 0) longActivated = false
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER,
+                AndroidKeyEvent.KEYCODE_NUMPAD_ENTER, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (key.action == AndroidKeyEvent.ACTION_DOWN && key.repeatCount == 0) {
+                        pressedKey = key.keyCode
+                        longActivated = false
+                    }
+                    // A stream may end while OK is held. Do not select its replacement on release.
+                    if (pressedKey != key.keyCode) return@onPreviewKeyEvent true
                     val held = key.isLongPress || key.eventTime - key.downTime >= ViewConfiguration.getLongPressTimeout()
                     // Android's injected/platform long press may flag the repeated DOWN while
                     // the subsequent UP does not retain that flag or the same duration.
                     if (key.action == AndroidKeyEvent.ACTION_DOWN && held && onLongSelect != null) longActivated = true
-                    if (key.action == AndroidKeyEvent.ACTION_UP && !key.isCanceled) {
-                        if (onLongSelect != null && (longActivated || held)) onLongSelect()
-                        else onSelect()
+                    if (key.action == AndroidKeyEvent.ACTION_UP) {
+                        val details = key.keyCode != AndroidKeyEvent.KEYCODE_DPAD_RIGHT && (longActivated || held)
+                        pressedKey = AndroidKeyEvent.KEYCODE_UNKNOWN
+                        longActivated = false
+                        if (!key.isCanceled) {
+                            if (onLongSelect != null && details) onLongSelect() else onSelect()
+                        }
                     }
-                    if (key.action == AndroidKeyEvent.ACTION_UP) longActivated = false
-                    true
-                }
-                AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (key.action == AndroidKeyEvent.ACTION_UP && !key.isCanceled) onSelect()
                     true
                 }
                 else -> key.action == AndroidKeyEvent.ACTION_DOWN && onDirection(key.keyCode)
@@ -355,9 +360,13 @@ private fun RailRow(label: String, active: Boolean, labelsVisible: Boolean, labe
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) { icon(ink) }
-        if (labelsVisible) Text(label, modifier = Modifier.weight(1f).revealedTextWidth(labelWidth), color = ink, fontSize = railLabelSize,
-            lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            fontWeight = if (active || focused) FontWeight.SemiBold else FontWeight.Normal)
+        if (labelsVisible) Column(Modifier.weight(1f).then(labelModifier)) {
+            Text(label, color = ink, fontSize = railLabelSize,
+                lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontWeight = if (active || focused || detail != null) FontWeight.SemiBold else FontWeight.Normal)
+            if (detail != null) Text(detail, color = if (focused) Color(0xFF464652) else TvColors.Muted,
+                fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -367,19 +376,15 @@ private fun Modifier.revealedTextWidth(width: Dp) =
     clipToBounds().wrapContentWidth(Alignment.Start, unbounded = true).width(width)
 
 @Composable
-private fun RailChannelAvatar(channel: Channel, favorite: Boolean, knownStatus: Boolean) {
+private fun RailChannelAvatar(channel: Channel, favorite: Boolean) {
     Box(Modifier.size(30.dp)) {
-        Box(Modifier.fillMaxSize().clip(CircleShape).background(TvColors.Raised), contentAlignment = Alignment.Center) {
-            Text(channel.name.take(1).uppercase(), color = TvColors.Text, fontSize = 14.sp)
-            if (channel.avatarUrl.isNotBlank()) AsyncImage(channel.avatarUrl, contentDescription = null,
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        }
+        ChannelAvatar(channel, Modifier.fillMaxSize())
         if (favorite) Box(Modifier.align(Alignment.TopStart).size(12.dp).background(TvColors.Surface, CircleShape),
             contentAlignment = Alignment.Center) {
             HomeGlyph(HomeIcon.Heart, TvColors.Link, 9.dp, filled = true)
         }
-        if (knownStatus) Box(Modifier.align(Alignment.BottomEnd).size(7.dp).background(if (channel.live) TvColors.Live else TvColors.Muted, CircleShape)
-            .border(1.dp, TvColors.Surface, CircleShape))
+        Box(Modifier.align(Alignment.BottomEnd).size(9.dp).background(TvColors.Live, CircleShape)
+            .border(1.5.dp, TvColors.Surface, CircleShape))
     }
 }
 

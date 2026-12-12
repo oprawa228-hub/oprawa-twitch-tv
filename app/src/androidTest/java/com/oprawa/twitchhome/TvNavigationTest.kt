@@ -51,6 +51,16 @@ class TvNavigationTest {
         awaitCatalogSettled()
     }
 
+    @Test fun backLeavesHomeDirectlyButNotFromRecommendations() {
+        device.pressBack()
+        assertTrue(device.awaitNode(By.descStartsWith("Смотреть эфир · ").pkg(packageName), 15_000))
+        awaitStableFocus()
+        assertEquals(packageName, device.currentPackageName)
+        device.pressBack()
+        assertTrue("Back on Home must finish the activity", device.wait(Until.gone(By.pkg(packageName)), 5_000))
+        assertFalse(device.hasObject(By.text("Выйти из Twitch?")))
+    }
+
     @Test fun publicFavoritesResolveTogetherByAccountId() {
         kotlinx.coroutines.runBlocking {
             val repository = com.oprawa.twitchhome.data.TwitchRepository()

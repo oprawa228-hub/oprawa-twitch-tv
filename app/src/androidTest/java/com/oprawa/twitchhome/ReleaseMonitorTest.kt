@@ -19,6 +19,7 @@ class ReleaseMonitorTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val device = UiDevice.getInstance(instrumentation)
     private val context = instrumentation.targetContext
+    private val firstReleaseNote get() = context.assets.open(NOTES_FILE).bufferedReader().use { it.readLine()!! }
     private val prefs = "test_release_schedule"
     private val newer = ReleaseCheck.Published("v99.1.0", VersionStatus.UPDATE_AVAILABLE)
     private fun reset() { context.getSharedPreferences(prefs, 0).edit().clear().commit() }
@@ -74,7 +75,7 @@ class ReleaseMonitorTest {
             device.pressDPadRight()
             focus("Что нового")
             device.pressDPadCenter()
-            assertTrue(device.awaitNode(By.textContains("раз в сутки"), 5000))
+            assertTrue(device.awaitNode(By.text(firstReleaseNote), 5000))
             device.pressBack()
             focus("Что нового")
             device.pressDPadRight()
@@ -91,7 +92,7 @@ class ReleaseMonitorTest {
         ActivityScenario.launch(CatalogFocusHostActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
                 TwitchTheme {
-                    ReleaseScreen(check = { ReleaseCheck.Published("v1.5.0", VersionStatus.CURRENT) }) {}
+                    ReleaseScreen(check = { ReleaseCheck.Published("v" + BuildConfig.VERSION_NAME.removeSuffix("-dev"), VersionStatus.CURRENT) }) {}
                 }
             } }
             assertTrue(device.awaitNode(By.text("Проверить снова"), 5000))
@@ -101,7 +102,7 @@ class ReleaseMonitorTest {
             device.pressDPadRight()
             focus("Что нового")
             device.pressDPadCenter()
-            assertTrue(device.awaitNode(By.textContains("раз в сутки"), 5000))
+            assertTrue(device.awaitNode(By.text(firstReleaseNote), 5000))
             device.pressBack()
             focus("Что нового")
         }

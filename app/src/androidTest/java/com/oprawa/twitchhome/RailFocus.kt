@@ -21,7 +21,7 @@ internal val railDestinations = listOf(
 )
 
 private val railLabel = Pattern.compile(
-    railDestinations.joinToString("|") { Pattern.quote(it) } + "|[^,]+, (?:в эфире, .+|офлайн)"
+    railDestinations.joinToString("|") { Pattern.quote(it) } + "|[^,]+, в эфире, .+"
 )
 
 // Compose can put the description on a child of the unnamed focused control.

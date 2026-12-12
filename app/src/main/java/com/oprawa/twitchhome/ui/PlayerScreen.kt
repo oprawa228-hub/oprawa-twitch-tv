@@ -120,6 +120,7 @@ fun PlayerScreen(
     isVod: Boolean = false,
     onSpeedChange: (Float) -> Unit = {},
     loadStoryboard: (suspend () -> VodStoryboard?)? = null,
+    posterUrl: String = "",
     onOpenChannel: (() -> Unit)? = null,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
@@ -294,6 +295,9 @@ fun PlayerScreen(
                     contentAlignment = Alignment.Center) {
                     ContentFrame(player = session.player, modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit)
+                    if (state.firstFrameMs == null && state.status == PlaybackStatus.Buffering && posterUrl.isNotBlank()) {
+                        PlaybackArtwork(posterUrl, Modifier.matchParentSize())
+                    }
                 }
                 if (panelOpen) {
                     Column(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp)) {
@@ -354,8 +358,10 @@ fun PlayerScreen(
                 }
             }
 
-            if (state.status == PlaybackStatus.Buffering) {
-                Text(if (state.firstFrameMs == null) "Подключение к видео…" else "Буферизация…",
+            if (state.status == PlaybackStatus.Buffering && state.firstFrameMs == null) {
+                ConnectingLabel(Modifier.align(Alignment.Center).zIndex(2f))
+            } else if (state.status == PlaybackStatus.Buffering) {
+                Text("Буферизация…",
                     color = PlayerText, fontSize = 16.sp,
                     modifier = Modifier.align(Alignment.Center).zIndex(2f)
                         .background(PlayerPanel.copy(alpha = 0.92f), RoundedCornerShape(6.dp))

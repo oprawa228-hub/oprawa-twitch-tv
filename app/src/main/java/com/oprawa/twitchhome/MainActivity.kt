@@ -155,13 +155,18 @@ private fun TwitchApp() {
             followingState.channels.takeIf { followingState.error == null }.orEmpty()
     }
     val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
-    val favoriteRows = remember(favorites, freshChannels) { favoriteChannelsWithStatus(favorites, freshChannels) }
+    val displayFollows = remember(followingState.channels, status.channels, favorites, homeChannels) {
+        channelsWithAvatars(followingState.channels, status.channels + homeChannels + favorites)
+    }
+    val favoriteRows = remember(favorites, freshChannels, homeChannels, status.channels, followingState.channels) {
+        favoriteChannelsWithStatus(favorites, freshChannels, status.channels + followingState.channels + homeChannels)
+    }
     val unknownFavorites = remember(favorites, freshChannels) {
         favoriteIds - freshChannels.map { it.id }.toSet()
     }
-    val shortcuts = remember(favoriteRows, followingState.channels, homeChannels, authState.loggedIn) {
-        val others = if (authState.loggedIn) followingState.channels else homeChannels.take(4)
-        (favoriteRows + others).distinctBy { it.id }
+    val shortcuts = remember(favoriteRows, displayFollows, homeChannels, authState.loggedIn, followingState.error, unknownFavorites) {
+        val others = if (authState.loggedIn) displayFollows.takeIf { followingState.error == null }.orEmpty() else homeChannels
+        (favoriteRows + others).distinctBy { it.id }.filter { it.live && it.id !in unknownFavorites }
     }
     var libraryRevision by remember(identity) { mutableIntStateOf(0) }
     var menuVideo by remember(identity, route.key) { mutableStateOf<Video?>(null) }
@@ -181,48 +186,27 @@ private fun TwitchApp() {
         RecordingList.Later -> saved
         else -> null
     }
-    val watchedChannels = remember(authState.loggedIn, authState.displayName) {
-        ChannelWatchHistory(context, if (authState.loggedIn) authState.displayName.lowercase(Locale.ROOT) else "guest")
-    }
-    var watchRevision by remember(watchedChannels) { mutableIntStateOf(0) }
-    val rankedOfflineLogins = remember(watching, watchedChannels, watchRevision) { watchedChannels.rankedLogins() }
     var playerControlsVisible by remember { mutableStateOf(false) }
     var railChannelPreview by remember { mutableStateOf<Channel?>(null) }
     var focusedRailChannelId by remember { mutableStateOf<String?>(null) }
-    var latestRailVideo by remember(railChannelPreview?.id, railChannelPreview?.live) { mutableStateOf<Video?>(null) }
-    LaunchedEffect(railChannelPreview?.id, railChannelPreview?.live, focusedRailChannelId) {
-        val focused = railChannelPreview ?: return@LaunchedEffect
-        if (focusedRailChannelId != focused.id) return@LaunchedEffect
-        delay(450)
-        try {
-            val detail = if (authState.loggedIn) HelixCatalogRepository(auth::helixGet).channel(focused.login)
-                else repository.channel(focused.login)
-            if (detail.id != focused.id) return@LaunchedEffect
-            railChannelPreview?.takeIf { it.id == focused.id }?.let { current ->
-                railChannelPreview = current.copy(description = detail.description, bannerUrl = detail.bannerUrl,
-                    avatarUrl = detail.avatarUrl.ifBlank { current.avatarUrl })
-            }
-        } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { }
-        if (!focused.live) {
-            latestRailVideo = try { repository.videos(focused.login).firstOrNull() }
-                catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
-        }
-    }
-    LaunchedEffect(shortcuts) {
-        val shown = railChannelPreview ?: return@LaunchedEffect
-        shortcuts.firstOrNull { it.id == shown.id }?.let { fresh ->
-            railChannelPreview = fresh.copy(description = shown.description, bannerUrl = shown.bannerUrl)
-        }
-    }
     var catalogEntryGeneration by remember { mutableLongStateOf(0L) }
     var settingsOpen by navigation.settingsOpen
     var accountOpen by navigation.accountOpen
     var railPreviewOrigin by navigation.railPreviewOrigin
     var aboutOpen by navigation.aboutOpen
-    var exitOpen by navigation.exitOpen
+    // Let the rail move focus to a live neighbour without committing the transient route.
+    LaunchedEffect(shortcuts) {
+        val shown = railChannelPreview ?: return@LaunchedEffect
+        val fresh = shortcuts.firstOrNull { it.id == shown.id }
+        railChannelPreview = fresh
+        if (fresh == null && route.kind == "rail-channel") {
+            route = railPreviewOrigin ?: Route("home", title = "Главная")
+            railPreviewOrigin = null
+        }
+    }
     // Android may place initial focus in the first rail item before data arrives.
     // Only a deliberate remote move should prevent the catalog's initial restoration.
-    var userNavigated by remember(watching, settingsOpen, aboutOpen, accountOpen, exitOpen) { mutableStateOf(false) }
+    var userNavigated by remember(watching, settingsOpen, aboutOpen, accountOpen) { mutableStateOf(false) }
     var query by navigation.query
     val searchHistory = remember(identity) { RecentSearches(context, identity) }
     var terms by remember(searchHistory) { mutableStateOf(searchHistory.read()) }
@@ -255,7 +239,7 @@ private fun TwitchApp() {
                 "home" -> {
                     val top = if (signedIn) auth.withAvatars(helix.streamsPage().items) else repository.streams()
                     if (top.isNotEmpty()) homeUpdatedAt = SystemClock.elapsedRealtime()
-                    CatalogPage(top.map { CatalogItem.Stream(it) }, null)
+                    CatalogPage(channelsWithAvatars(top, homeChannels).map { CatalogItem.Stream(it) }, null)
                 }
                 "streams", "category" -> {
                     val categoryId = requested.value.takeIf { requested.kind == "category" }
@@ -333,9 +317,9 @@ private fun TwitchApp() {
     val isFollowing = route.kind == "following"
     val channelList = if (isFollowing) ChannelList.from(route.value, authState.loggedIn) else null
     val inFavorites = channelList == ChannelList.Favorites
-    val liveFollows = remember(followingState.channels) { followingState.channels.filter { it.live } }
+    val liveFollows = remember(displayFollows) { displayFollows.filter { it.live } }
     val channels = when (channelList) {
-        ChannelList.All -> followingState.channels
+        ChannelList.All -> displayFollows
         ChannelList.Live -> liveFollows
         ChannelList.Favorites -> favoriteRows
         null -> remember(page.items) {
@@ -487,7 +471,8 @@ private fun TwitchApp() {
             showCatalog(sectionRoute("search"))
         } else if (history.isNotEmpty()) {
             showCatalog(history.removeAt(history.lastIndex))
-        } else if(route.kind!="home") showCatalog(sectionRoute("home")) else exitOpen=true
+        } else if (route.kind != "home") showCatalog(sectionRoute("home"))
+        else (context as? android.app.Activity)?.finish()
     }
     fun openChannel(ch: Channel) {
         if(ch.live) watching = Watching(ch.login,"live",ch.login,ch.title,ch.name,ch)
@@ -541,12 +526,11 @@ private fun TwitchApp() {
     BackHandler(enabled=watching==null && !settingsOpen && !aboutOpen && !accountOpen) { back() }
     Box(Modifier.fillMaxSize().background(TvColors.Background)) {
         val active=watching
-        if(!settingsOpen && !aboutOpen && !accountOpen && !exitOpen) {
+        if(!settingsOpen && !aboutOpen && !accountOpen) {
         if(active!=null) {
             key(active.id,active.kind) {
                 Viewing(active,repository,settingsStore,identity,shelf,
                     onChannelPage={watching=null;if(route.kind!="channel" || route.value!=active.login)navigate(Route("channel",active.login,active.subtitle))},resolveLive=liveSources::play,onBack={watching=null},
-                    onWatched={ elapsed -> if (authState.loggedIn) { watchedChannels.record(active.login, elapsed); watchRevision++ } },
                     onControlsVisibleChanged={playerControlsVisible=it})
             }
         } else CatalogNavigationLayout(Modifier.onPreviewKeyEvent { event ->
@@ -577,7 +561,6 @@ private fun TwitchApp() {
                     }
                 } },
                 accountName=if(authState.loggedIn)authState.displayName else "",
-                rankedOfflineLogins=rankedOfflineLogins,
                 following=FollowingSidebarState(shortcuts, authState.loggedIn,
                     followingState.loading,followingState.initialized,followingState.error, favoriteIds, unknownFavorites),
                 onChannelPreview={ ch -> if(userNavigated) {
@@ -612,7 +595,7 @@ private fun TwitchApp() {
                     }
                 })
         }) {
-            Column(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().catalogArrival(route.key, settings.animationsEnabled)) {
                 if(route.kind=="account") {
                     AccountScreen(auth, settings.animationsEnabled, onBack={back()}, profile=accountProfile)
                 } else if (oldFavorite != null) {
@@ -623,7 +606,7 @@ private fun TwitchApp() {
                     }
                 } else if(route.kind=="rail-channel" && railChannelPreview != null) {
                     SidebarChannelPreview(railChannelPreview!!, settings.cardPreviewEnabled && focusedRailChannelId==railChannelPreview?.id,
-                        settings.previewSoundEnabled, settings.animationsEnabled, latestRailVideo, railChannelPreview?.id !in unknownFavorites) { liveSources.preview(it.login) }
+                        settings.previewSoundEnabled, settings.animationsEnabled) { liveSources.preview(it.login) }
                 } else {
                     val searchFieldFocus = remember(route.kind) { FocusRequester() }
                     val searchEntryFocus = remember(route.kind) { FocusRequester() }
@@ -714,7 +697,7 @@ private fun TwitchApp() {
                     } else Box(Modifier.weight(1f)) { catalogState.SaveableStateProvider(route.key) {
                         key(authState.loggedIn, authState.displayName) {
                         CatalogScreen(title=if(channel != null) "Последние записи" else route.title.ifBlank {"Twitch"},home=route.kind=="home",clockEnabled=settings.showClock,homeClockSettings=settings,
-                            homeFollowing=followingState.channels, favoriteIds=favoriteIds, onFavorite=::toggleFavorite,
+                            homeFollowing=displayFollows, favoriteIds=favoriteIds, onFavorite=::toggleFavorite,
                             onHomeFollowing={navigate(sectionRoute("following").copy(value=ChannelList.Favorites.value))},
                             onBrowse={navigate(sectionRoute("streams"))},onHomeCategories={navigate(sectionRoute("categories"))},
                             onHomeRecords={navigate(sectionRoute("recordings"))},
@@ -757,10 +740,10 @@ private fun TwitchApp() {
                                 else -> "Здесь пока ничего нет"
                                 }
                             },
-                            channels=if(route.kind=="home") homeStreams(followingState.channels,channels) else channels,
+                            channels=if(route.kind=="home") homeStreams(displayFollows,channels) else channels,
                             categories=if(route.kind=="home")homeGames else categories,
                             videos=if(route.kind=="home") (recent + homeArchive).distinctBy { it.id } else videos,
-                            videoOwners=if (videos.isEmpty()) emptyList() else listOfNotNull(channel) + followingState.channels + homeChannels,
+                            videoOwners=if (videos.isEmpty()) emptyList() else listOfNotNull(channel) + displayFollows + homeChannels,
                             busy=if(inFavorites) false else if(isFollowing || awaitingFollows) followingState.loading || !followingState.initialized && followingState.error==null else page.loading || !page.initialized,
                             error=when {
                                 inFavorites -> if (status.error != null && unknownFavorites.isNotEmpty())
@@ -797,10 +780,10 @@ private fun TwitchApp() {
         FollowNotifications(followingMonitor, enabled=settings.followNotificationsEnabled && authState.loggedIn,
             eligible=watching?.kind in setOf("live", "vod"), soundEnabled=settings.notificationSoundEnabled,
             animationsEnabled=settings.animationsEnabled, loadLiveMessage={ repository.liveMessage(it) },
-            blocked=!appForeground || settingsOpen || aboutOpen || accountOpen || exitOpen || watching!=null && playerControlsVisible,
+            blocked=!appForeground || settingsOpen || aboutOpen || accountOpen || watching!=null && playerControlsVisible,
             currentLogin=watching?.login ?: railChannelPreview?.login.takeIf { route.kind=="rail-channel" },
             modifier=Modifier.align(Alignment.TopCenter).padding(top=20.dp))
-        if(route.kind!="home" && settings.showClock && watching==null && !settingsOpen && !aboutOpen && !accountOpen && !exitOpen)
+        if(route.kind!="home" && settings.showClock && watching==null && !settingsOpen && !aboutOpen && !accountOpen)
             TvClock(settings, Modifier.align(Alignment.TopEnd).padding(end=28.dp,top=18.dp))
         if(settingsOpen && !aboutOpen && !accountOpen) Box(Modifier.fillMaxSize().background(TvColors.Background)) {
             catalogState.SaveableStateProvider("settings-panel") {
@@ -838,21 +821,11 @@ private fun TwitchApp() {
                 },
                 onClose={menuVideo=null})
         }
-        if(exitOpen) Box(Modifier.fillMaxSize().background(TvColors.Background.copy(alpha=.96f)),contentAlignment=Alignment.Center) {
-            val stayFocus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { withFrameNanos { }; stayFocus.requestFocus() }
-            BackHandler { exitOpen=false }
-            Column(verticalArrangement=Arrangement.spacedBy(20.dp)) {
-                Text("Выйти из Twitch?",color=TvColors.Text,fontSize=26.sp)
-                TvAction("Остаться",{exitOpen=false}, Modifier.focusRequester(stayFocus))
-                TvAction("Выйти",{(context as? android.app.Activity)?.finish()})
-            }
-        }
     }
 }
 
 @Composable private fun Viewing(target:Watching,repository:TwitchRepository,store:SettingsStore,identity:String,shelf:ContinueWatching,onChannelPage:()->Unit,resolveLive:suspend (String,Boolean)->String,onBack:()->Unit,
-    onControlsVisibleChanged:(Boolean)->Unit, onWatched:(Long)->Unit = {}) {
+    onControlsVisibleChanged:(Boolean)->Unit) {
     val context=LocalContext.current
     val session=remember { PlaybackSession(context) }
     val resume = remember(target) { target.resume }
@@ -875,22 +848,6 @@ private fun TwitchApp() {
     var resolving by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
-    val watchCallback by rememberUpdatedState(onWatched)
-    LaunchedEffect(session) {
-        var pending = 0L
-        var last = SystemClock.elapsedRealtime()
-        var wasPlaying = false
-        try {
-            while (true) {
-                delay(1000)
-                val now = SystemClock.elapsedRealtime()
-                val playing = session.player.isPlaying && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                if (playing && wasPlaying) pending += (now - last).coerceIn(0L, 2000L)
-                last = now; wasPlaying = playing
-                if (pending >= 15_000) { watchCallback(pending); pending = 0 }
-            }
-        } finally { if (pending > 0) watchCallback(pending) }
-    }
     val positions=remember(identity) { PlaybackHistory(context,identity) }
     val storyboards=remember { VodStoryboardRepository() }
     fun savePosition() {
@@ -950,8 +907,12 @@ private fun TwitchApp() {
     val replay = if (target.kind == "vod" && chatNeeded && !resolving && error == null)
         rememberVodChat(target.id, session, repository) else ReplayChat(emptyList(), "replay_loading")
     BackHandler(enabled=resolving||error!=null){onBack()}
+    val poster = target.channel?.imageUrl ?: target.video?.imageUrl.orEmpty()
     if(error!=null) MessageScreen("Видео недоступно",error!!,"Повторить"){retry++}
-    else if(resolving) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text("Подключение к Twitch…",color=TvColors.Text)}
+    else if(resolving) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+        PlaybackArtwork(poster, Modifier.matchParentSize())
+        ConnectingLabel()
+    }
     else PlayerScreen(session,if(target.kind=="live") metadata?.title?.takeIf { it.isNotBlank() } ?: target.title else target.title,target.subtitle,{ savePosition(); onBack() },
         chatContent=when (target.kind) {
             "live" -> { previewSettings -> ChatPanel(messages, previewSettings, status=chatStatus) }
@@ -961,7 +922,8 @@ private fun TwitchApp() {
         settings=settings,onSettingsChange={store.save(it)},
         isVod=target.kind=="vod", onSpeedChange={positions.saveSpeed(target.id,it)},
         loadStoryboard=if(target.kind=="vod") ({storyboards.load(target.id)}) else null,
-        channelName=metadata?.name ?: target.subtitle, avatarUrl=metadata?.avatarUrl.orEmpty(),
+        channelName=metadata?.name ?: target.subtitle,
+        avatarUrl=metadata?.avatarUrl.orEmpty().ifBlank { target.channel?.avatarUrl.orEmpty() }, posterUrl=poster,
         category=if(target.kind=="live") metadata?.category.orEmpty() else "",
         viewers=if(target.kind=="live") metadata?.viewers else null,
         onChatPreview={chatPreviewEnabled=it},onRetry={savePosition();retry++},

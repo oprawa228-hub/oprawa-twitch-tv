@@ -517,8 +517,7 @@ private fun CatalogCard(entry: CatalogEntry, imageHeight: Dp, requester: FocusRe
             when (entry.kind) {
                 CatalogKind.Channel -> {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        if (entry.avatar.isNotBlank()) AsyncImage(entry.avatar, null,
-                            Modifier.size(26.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                        HomeAvatar(entry.name, entry.avatar, Modifier.size(26.dp))
                         Text(entry.name, color = TvColors.Text, fontSize = 15.sp, lineHeight = 18.sp,
                             fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }

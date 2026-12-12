@@ -332,14 +332,6 @@ internal fun Modifier.homeTarget(
         .focusable()
 }
 
-@Composable
-internal fun HomeAvatar(name: String, image: String, modifier: Modifier) {
-    Box(modifier.clip(CircleShape).background(TvColors.Raised), contentAlignment = Alignment.Center) {
-        Text(name.take(1).uppercase(), fontSize = 14.sp, color = TvColors.Text, fontWeight = FontWeight.Bold)
-        if (image.isNotBlank()) AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    }
-}
-
 internal fun homeViewerCount(viewers: Int): String = when {
     viewers <= 0 -> "Эфир"
     viewers < 1_000 -> viewers.toString()

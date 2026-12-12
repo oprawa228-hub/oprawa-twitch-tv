@@ -35,7 +35,10 @@ class FollowingMonitor(private val load: suspend () -> List<Channel>) {
         if (!mutex.tryLock()) return
         mutableState.value = mutableState.value.copy(loading = true)
         try {
-            val channels = load().distinctBy { it.id }
+            val rows = load()
+            val unique = rows.distinctBy { it.id }
+            val previous = mutableState.value.channels
+            val channels = channelsWithAvatars(unique, if (rows.size == unique.size) previous else rows + previous)
             val starts = tracker.update(channels)
             mutableState.value = FollowingState(channels, initialized = true)
             val now = notificationClockMs()

@@ -267,6 +267,8 @@ internal object TwitchJson {
                 val path = errors.optJSONObject(i)?.optJSONArray("path") ?: throw TwitchException(TwitchError.SERVICE)
                 val index = path.opt(1) as? Int ?: throw TwitchException(TwitchError.SERVICE)
                 if (path.opt(0) != "users" || index !in 0 until users.length()) throw TwitchException(TwitchError.SERVICE)
+                // A failed optional picture must not hide a valid live/offline status.
+                if (path.length() == 3 && path.opt(2) == "profileImageURL") continue
                 failedUsers.add(index)
             }
         }

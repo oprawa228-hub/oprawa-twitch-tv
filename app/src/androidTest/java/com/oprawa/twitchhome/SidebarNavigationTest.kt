@@ -172,37 +172,101 @@ class SidebarNavigationTest {
         assertEquals(before, after)
     }
 
-    @Test fun refreshKeepsFocusedChannelAcrossOfflineTransitionAndBackRestoresOrigin() = withSidebar { fixture ->
+    @Test fun refreshKeepsLiveFocusThenHandsOffToNeighbourAndBackRestoresOrigin() = withSidebar { fixture ->
         focus("Bravo, в эфире", prefix = true)
         assertTrue(device.awaitNode(By.text("Предпросмотр Bravo"), 3_000))
         fixture.update(listOf(charlie, bravo.copy(viewers = 900), alpha, offline))
         assertTrue("The reordered subscription snapshot was not rendered",
             device.awaitNode(By.desc("Bravo, в эфире, 900 зрителей"), 3_000))
         assertFocused("Bravo, в эфире", prefix = true)
-        assertFalse("Offline subscriptions must not occupy the live sidebar", device.hasObject(By.descStartsWith("Offline, в эфире")))
+        assertFalse("Offline subscriptions must not occupy the live sidebar", device.hasObject(By.descStartsWith("Offline,")))
         fixture.update(listOf(charlie, bravo.copy(live = false), alpha, offline))
-        assertTrue(device.awaitNode(By.desc("Bravo, офлайн"), 3_000))
-        assertFocused("Bravo, офлайн")
-        device.pressDPadCenter()
-        assertTrue(device.awaitNode(By.text("Открыт канал bravo"), 3_000))
+        assertFocused("Charlie, в эфире", prefix = true)
+        assertFalse(device.hasObject(By.descStartsWith("Bravo,")))
+        assertTrue(device.awaitNode(By.text("Предпросмотр Charlie"), 3_000))
         assertEquals(0, fixture.shortActions.get())
+        assertEquals(0, fixture.longActions.get())
         device.pressBack()
         assertTrue("A transient focus loss discarded the original catalog",
             device.awaitNode(By.text("Каталог streams"), 5_000))
         assertTrue(device.awaitNode(By.focused(true).descStartsWith("Body card,"), 5_000))
     }
 
-    @Test fun favoriteOfflineChannelComesFirstAndOpensDetailsWithoutPlayback() = withSidebar { fixture ->
+    @Test fun onlyConfirmedLiveFavoritesLeadBothCompactAndExpandedLists() = withSidebar { fixture ->
         instrumentation.runOnMainSync {
-            fixture.following.value = fixture.following.value.copy(favoriteIds = setOf("offline"))
+            fixture.following.value = fixture.following.value.copy(
+                favoriteIds = setOf(offline.id, bravo.id, charlie.id), unknownStatusIds = setOf(bravo.id))
         }
+        assertTrue(device.awaitNode(By.descStartsWith("Bravo,"), 3_000, present = false))
+        assertFalse(device.hasObject(By.descStartsWith("Offline,")))
+        val first = requireNotNull(device.findObject(By.descStartsWith("Charlie, в эфире"))).visibleBounds
+        val second = requireNotNull(device.findObject(By.descStartsWith("Alpha, в эфире"))).visibleBounds
+        assertTrue("Online favorite should precede other streams in compact mode", first.top < second.top)
+        assertFocused("Body card,", prefix = true)
         device.pressDPadLeft()
         assertFocused("Рекомендации")
         device.pressDPadDown()
-        assertFocused("Offline, офлайн")
+        assertFocused("Charlie, в эфире", prefix = true)
+        assertFalse(device.hasObject(By.descStartsWith("Bravo,")))
+        assertFalse(device.hasObject(By.descStartsWith("Offline,")))
+        device.pressDPadDown()
+        assertFocused("Alpha, в эфире", prefix = true)
+        device.pressDPadDown()
+        assertFocused("Настройки")
+        device.pressDPadUp()
+        device.pressDPadUp()
+        assertFocused("Charlie, в эфире", prefix = true)
         device.pressDPadCenter()
-        assertTrue(device.awaitNode(By.text("Открыт канал offline"), 3_000))
+        assertTrue(device.awaitNode(By.text("Открыт эфир charlie"), 3_000))
+        assertEquals(1, fixture.shortActions.get())
+        assertEquals(0, fixture.longActions.get())
+    }
+
+    @Test fun lastStreamEndingMovesFocusToSettingsAndEmptyRailSkipsTheGap() = withSidebar { fixture ->
+        focus("Charlie, в эфире", prefix = true)
+        fixture.update(listOf(alpha, bravo, charlie.copy(live = false), offline))
+        assertFocused("Bravo, в эфире", prefix = true)
+        instrumentation.runOnMainSync {
+            fixture.following.value = fixture.following.value.copy(
+                channels = listOf(bravo, alpha.copy(live = false), offline),
+                unknownStatusIds = setOf(bravo.id))
+        }
+        assertFocused("Настройки")
+        listOf(alpha, bravo, charlie, offline).forEach {
+            assertFalse(device.hasObject(By.descStartsWith("${it.name},")))
+        }
+        assertFalse(device.hasObject(By.text("Нет подписок")))
+        device.pressDPadUp()
+        assertFocused("Рекомендации")
+        device.pressDPadDown()
+        assertFocused("Настройки")
+        fixture.update(listOf(alpha, offline))
+        assertTrue(device.awaitNode(By.descStartsWith("Alpha, в эфире"), 3_000))
+        assertFocused("Настройки")
+        device.pressDPadUp()
+        assertFocused("Alpha, в эфире", prefix = true)
         assertEquals(0, fixture.shortActions.get())
+        assertEquals(0, fixture.longActions.get())
+    }
+
+    @Test fun endingStreamDuringOkDoesNotOpenItsReplacement() = withSidebar { fixture ->
+        focus("Bravo, в эфире", prefix = true)
+        val downTime = SystemClock.uptimeMillis()
+        instrumentation.sendKeySync(AndroidKeyEvent(downTime, downTime,
+            AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER, 0))
+        try {
+            fixture.update(listOf(alpha, charlie))
+            assertFocused("Charlie, в эфире", prefix = true)
+        } finally {
+            instrumentation.sendKeySync(AndroidKeyEvent(downTime, SystemClock.uptimeMillis(),
+                AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER, 0))
+        }
+        instrumentation.waitForIdleSync()
+        assertEquals(0, fixture.shortActions.get())
+        assertEquals(0, fixture.longActions.get())
+        device.pressDPadCenter()
+        assertTrue(device.awaitNode(By.text("Открыт эфир charlie"), 3_000))
+        assertEquals(1, fixture.shortActions.get())
     }
 
     @Test fun quickChannelOkAndLongOkHaveSeparateActions() = withSidebar { fixture ->

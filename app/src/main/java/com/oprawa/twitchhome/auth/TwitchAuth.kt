@@ -3,6 +3,8 @@ package com.oprawa.twitchhome.auth
 import android.content.Context
 import android.os.SystemClock
 import com.oprawa.twitchhome.data.Channel
+import com.oprawa.twitchhome.data.ProfileImageCache
+import com.oprawa.twitchhome.data.profileImage
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -68,7 +70,7 @@ class TwitchAuth(context: Context, private val clientId: String) {
     private val closed = AtomicBoolean(false)
     private var session: StoredSession? = null
     private var loaded = false
-    private val profileImages = linkedMapOf<String, Pair<String, Long>>()
+    private val profileImages = ProfileImageCache()
     private val mutableState = MutableStateFlow(AuthState())
     val state: StateFlow<AuthState> = mutableState.asStateFlow()
 
@@ -191,7 +193,7 @@ class TwitchAuth(context: Context, private val clientId: String) {
             val channels = FollowedCatalog.merge(followed, live)
             refreshAvatars(channels.map { it.id }, epoch)
             requireCurrent(epoch)
-            channels.map { it.copy(avatarUrl = profileImages[it.id]?.first.orEmpty()) }
+            profileImages.attach(channels)
         }
     }
 
@@ -199,18 +201,16 @@ class TwitchAuth(context: Context, private val clientId: String) {
         if (channels.isEmpty()) return@withContext channels
         mutex.withLock {
             val epoch = generation.get()
-            refreshAvatars(channels.filter { it.avatarUrl.isBlank() }.map { it.id }.distinct(), epoch)
+            refreshAvatars(channels.filter { profileImage(it.avatarUrl).isEmpty() }.map { it.id }, epoch)
             requireCurrent(epoch)
-            channels.map { channel -> channel.copy(avatarUrl = channel.avatarUrl.ifBlank {
-                profileImages[channel.id]?.first.orEmpty()
-            }) }
+            profileImages.attach(channels)
         }
     }
 
     /** Optional public metadata, fetched in batches and cached; never hides a valid follow list. */
     private suspend fun refreshAvatars(ids: List<String>, epoch: Long) {
         val now = SystemClock.elapsedRealtime()
-        val missing = ids.filter { now - (profileImages[it]?.second ?: -21_600_000L) >= 21_600_000L }
+        val missing = profileImages.missing(ids, epoch, now)
         for (batch in missing.chunked(100)) {
             try {
                 var current = load() ?: return
@@ -225,12 +225,7 @@ class TwitchAuth(context: Context, private val clientId: String) {
                 }
                 if (response.status != 200) return
                 val rows = response.json.optJSONArray("data") ?: return
-                for (i in 0 until rows.length()) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val id = row.optString("id")
-                    if (id in batch) profileImages[id] = row.optString("profile_image_url") to now
-                }
-                while (profileImages.size > 2_000) profileImages.remove(profileImages.keys.first())
+                profileImages.update(batch, rows, now)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { return }
         }

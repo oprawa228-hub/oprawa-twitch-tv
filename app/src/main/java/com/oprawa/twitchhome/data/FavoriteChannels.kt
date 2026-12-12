@@ -2,7 +2,6 @@ package com.oprawa.twitchhome.data
 
 import android.content.Context
 import androidx.core.content.edit
-import java.net.URI
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -63,12 +62,7 @@ internal class FavoriteChannels(context: Context, identity: String) {
         if (!HistoryPolicy.validId(id)) return null
         val normalized = ChannelWatchPolicy.normalize(login) ?: return null
         val image = avatar.orEmpty().substringBefore('?').substringBefore('#')
-        val safeAvatar = image.takeIf { value ->
-            value.length in 1..1024 && runCatching {
-                val url = URI(value)
-                url.scheme == "https" && !url.host.isNullOrEmpty() && url.rawUserInfo == null
-            }.getOrDefault(false)
-        }.orEmpty()
+        val safeAvatar = if (image.length <= 1024) profileImage(image) else ""
         return Channel(id, normalized, name.orEmpty().trim().take(100).ifBlank { normalized },
             "", "", "", live = false, avatarUrl = safeAvatar)
     }
@@ -80,18 +74,24 @@ internal class FavoriteChannels(context: Context, identity: String) {
 }
 
 /** Match by stable account ID, never by login, which can later belong to another account. */
-internal fun favoriteChannelsWithStatus(saved: List<Channel>, fresh: List<Channel>): List<Channel> {
+internal fun favoriteChannelsWithStatus(
+    saved: List<Channel>,
+    fresh: List<Channel>,
+    avatarFallback: List<Channel> = emptyList(),
+): List<Channel> {
+    if (saved.isEmpty()) return saved
     val byId = fresh.associateBy { it.id }
-    return saved.map { pin ->
+    val rows = saved.map { pin ->
         val status = byId[pin.id]
         if (status == null) {
-            Channel(pin.id, pin.login, pin.name.ifBlank { pin.login }, "", "", "", live = false, avatarUrl = pin.avatarUrl)
+            Channel(pin.id, pin.login, pin.name.ifBlank { pin.login }, "", "", "", live = false)
         } else {
             status.copy(
                 login = status.login.ifBlank { pin.login },
                 name = status.name.ifBlank { pin.name.ifBlank { pin.login } },
-                avatarUrl = status.avatarUrl.ifBlank { pin.avatarUrl },
             )
         }
     }
+    // Keep status precedence (last source wins), but allow an earlier source to supply its avatar.
+    return channelsWithAvatars(rows, fresh.asReversed() + avatarFallback + saved)
 }

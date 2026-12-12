@@ -42,7 +42,6 @@ internal class NavigationMemory {
     val settingsOpen = mutableStateOf(false)
     val accountOpen = mutableStateOf(false)
     val aboutOpen = mutableStateOf(false)
-    val exitOpen = mutableStateOf(false)
     val query = mutableStateOf("")
     val searchFilter = mutableStateOf(SearchFilter.All)
 }

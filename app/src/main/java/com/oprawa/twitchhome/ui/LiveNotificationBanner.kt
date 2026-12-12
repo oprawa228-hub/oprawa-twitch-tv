@@ -7,13 +7,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -24,7 +21,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil3.compose.AsyncImage
 import com.oprawa.twitchhome.data.Channel
 import com.oprawa.twitchhome.data.FollowingMonitor
 import com.oprawa.twitchhome.data.notificationClockMs
@@ -39,11 +35,7 @@ fun LiveNotificationBanner(channel: Channel, modifier: Modifier = Modifier) {
         .semantics { liveRegion = LiveRegionMode.Polite }
         .padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp).clip(CircleShape).background(TvColors.Raised), contentAlignment = Alignment.Center) {
-            if (channel.avatarUrl.isNotBlank()) AsyncImage(channel.avatarUrl, null,
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else Text(channel.name.take(2).uppercase(), color = TvColors.Link, fontSize = 18.sp)
-        }
+        ChannelAvatar(channel, Modifier.size(44.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(channel.name, color = TvColors.Text, fontSize = 20.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

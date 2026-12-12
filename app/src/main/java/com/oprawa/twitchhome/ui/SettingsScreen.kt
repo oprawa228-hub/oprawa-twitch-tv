@@ -205,7 +205,7 @@ private fun previewDescription(target: SettingsPreviewTarget, key: String?, s: A
             })
         }
         SettingsPreviewTarget.ABOUT -> Description("Twitch · Oprawa TV", BuildConfig.VERSION_NAME,
-            "Независимый клиент Twitch для Android TV. Проверка обновлений и лицензии.")
+            "Независимый клиент Twitch для Android TV. Установка обновлений и лицензии.")
     }
 
 @Composable

@@ -37,6 +37,7 @@ import com.oprawa.twitchhome.playback.PlaybackResume
 import com.oprawa.twitchhome.playback.PlaybackPolicy
 import com.oprawa.twitchhome.settings.SettingsStore
 import com.oprawa.twitchhome.ui.*
+import com.oprawa.twitchhome.update.UpdateInstaller
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -48,7 +49,18 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContent { TwitchTheme { TwitchApp() } }
+        val pending = UpdateInstaller.pending(applicationContext)
+        setContent {
+            TwitchTheme {
+                LaunchedEffect(Unit) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        UpdateInstaller.clearStale(applicationContext, pending?.apk)
+                    }
+                }
+                var resume by remember { mutableStateOf(pending) }
+                if (resume != null) ReleaseScreen(resume) { resume = null } else TwitchApp()
+            }
+        }
     }
 }
 

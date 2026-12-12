@@ -21,31 +21,170 @@ import androidx.tv.material3.Text
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.oprawa.twitchhome.BuildConfig
-import com.oprawa.twitchhome.update.RELEASE_REPOSITORY
-import com.oprawa.twitchhome.update.ReleaseCheck
-import com.oprawa.twitchhome.update.ReleaseChecker
-import com.oprawa.twitchhome.update.VersionStatus
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.oprawa.twitchhome.update.*
+import java.io.File
+import kotlinx.coroutines.*
+
+private enum class Step { Lookup, Idle, Download, Check, Ready, Permission, Launch }
+private data class Bytes(val done: Long, val total: Long?) {
+    val fraction get() = total?.takeIf { it > 0 }?.let { (done.toFloat() / it).coerceIn(0f, 1f) }
+    fun label(): String {
+        fun mb(bytes: Long) = java.lang.String.format(java.util.Locale.forLanguageTag("ru"), "%.1f", bytes / 1048576.0)
+        return if (fraction == null) "Скачано ${mb(done)} МБ"
+        else "${(fraction!! * 100).toInt()}%  ·  ${mb(done)} из ${mb(total!!)} МБ"
+    }
+}
 
 @Composable
-internal fun ReleaseScreen(onBack: () -> Unit) {
+internal fun ReleaseScreen(
+    resume: ReadyUpdate? = null,
+    check: suspend () -> ReleaseCheck = { ReleaseChecker.check(BuildConfig.VERSION_NAME) },
+    download: (suspend (ReleaseCheck.Published, (Long, Long?) -> Unit) -> File)? = null,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var attempt by remember { mutableIntStateOf(0) }
-    var result by remember(attempt) { mutableStateOf<ReleaseCheck?>(null) }
+    var result by remember { mutableStateOf<ReleaseCheck?>(resume?.release) }
+    var ready by remember { mutableStateOf<ReadyUpdate?>(null) }
+    var stage by remember { mutableStateOf(if (resume == null) Step.Lookup else Step.Check) }
+    var task by remember { mutableStateOf<Job?>(null) }
+    var bytes by remember { mutableStateOf<Bytes?>(null) }
+    var issue by remember { mutableStateOf<String?>(null) }
+    var rejected by remember { mutableStateOf(false) }
+    var permission by remember { mutableStateOf(UpdateInstaller.allowed(app)) }
+    val mainFocus = remember { FocusRequester() }
     val backFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
-    var retryRequested by remember { mutableStateOf(false) }
-    BackHandler(onBack = onBack)
-    LaunchedEffect(attempt) {
-        withFrameNanos { }
-        backFocus.requestFocus()
-        result = withContext(Dispatchers.IO) { ReleaseChecker.check(BuildConfig.VERSION_NAME) }
+    val release = (result as? ReleaseCheck.Published)?.takeIf { it.status == VersionStatus.UPDATE_AVAILABLE }
+    val downloading = stage == Step.Download || stage == Step.Check
+    val waiting = stage == Step.Launch || stage == Step.Permission
+
+    fun leave() {
+        if (downloading) {
+            task?.cancel()
+            stage = Step.Idle
+            bytes = null
+            return
+        }
+        if (waiting) return
+        UpdateInstaller.forget(app)
+        ready?.apk?.delete()
+        onBack()
     }
-    LaunchedEffect(result) {
-        if (result != null && retryRequested) {
+    BackHandler { leave() }
+    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        UpdateInstaller.forget(app)
+        permission = UpdateInstaller.allowed(app)
+        issue = if (!permission) "Разрешение не выдано. Вы можете вернуться к установке позже." else null
+        stage = Step.Ready
+    }
+    val installer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        permission = UpdateInstaller.allowed(app)
+        stage = Step.Ready
+        issue = "Установка не завершена. Можно попробовать ещё раз."
+    }
+
+    fun failed(error: Exception) {
+        if (error is CancellationException) throw error
+        rejected = error is UntrustedUpdate
+        if (rejected || ready?.apk?.isFile == false) {
+            ready?.apk?.delete()
+            ready = null
+        }
+        stage = if (ready != null) Step.Ready else Step.Idle
+        issue = when {
+            rejected -> "Файл не прошёл проверку целостности, версии или подписи. Установка заблокирована."
+            ready != null -> "Не удалось открыть системный экран. Проверьте разрешение на установку приложений в Android TV."
+            else -> "Проверьте интернет и свободное место на устройстве. Затем повторите загрузку."
+        }
+    }
+
+    fun acquire(target: ReleaseCheck.Published, saved: ReadyUpdate? = null) {
+        stage = if (saved == null) Step.Download else Step.Check
+        bytes = null
+        issue = null
+        rejected = false
+        task = scope.launch {
+            var temp: File? = saved?.apk
+            try {
+                val verified = if (saved != null) {
+                    withContext(Dispatchers.IO) { UpdateInstaller.recheck(app, saved) }
+                    saved
+                } else {
+                    val progress = { done: Long, total: Long? ->
+                        if (isActive) bytes = Bytes(done, total)
+                    }
+                    val file = download?.invoke(target, progress)
+                        ?: UpdateDownload.fetch(target, UpdateInstaller.directory(app), progress)
+                    temp = file
+                    stage = Step.Check
+                    withContext(Dispatchers.IO) { UpdateInstaller.prepare(app, target, file) }
+                }
+                permission = UpdateInstaller.allowed(app)
+                ready = verified
+                temp = null
+                stage = Step.Ready
+            } catch (e: Exception) {
+                failed(e)
+            } finally {
+                temp?.delete()
+            }
+        }
+    }
+
+    fun install(update: ReadyUpdate) {
+        if (stage != Step.Ready) return
+        issue = null
+        permission = UpdateInstaller.allowed(app)
+        stage = if (permission) Step.Launch else Step.Permission
+        task = scope.launch {
+            try {
+                if (!permission) {
+                    withContext(Dispatchers.IO) { UpdateInstaller.rememberPermissionRequest(app, update) }
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        settings.launch(UpdateInstaller.permissionIntent(app))
+                    } else {
+                        UpdateInstaller.forget(app)
+                        stage = Step.Ready
+                    }
+                } else {
+                    val intent = withContext(Dispatchers.IO) { UpdateInstaller.installIntent(app, update) }
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        installer.launch(intent)
+                    } else stage = Step.Ready
+                }
+            } catch (e: Exception) {
+                if (e !is CancellationException) UpdateInstaller.forget(app)
+                failed(e)
+            }
+        }
+    }
+
+    LaunchedEffect(attempt) {
+        if (resume != null && attempt == 0) {
+            UpdateInstaller.forget(app)
+            acquire(resume.release, resume)
+        } else {
+            result = check()
+            stage = Step.Idle
+        }
+    }
+    LaunchedEffect(stage, result) {
+        if (!waiting) {
             withFrameNanos { }
-            retryFocus.requestFocus()
-            retryRequested = false
+            when {
+                release != null -> mainFocus
+                result != null && attempt > 0 -> retryFocus
+                else -> backFocus
+            }.requestFocus()
         }
     }
 
@@ -55,42 +194,84 @@ internal fun ReleaseScreen(onBack: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val check = result
+            val current = result
             Column(Modifier.weight(1f).heightIn(min = 176.dp), verticalArrangement = Arrangement.Center) {
                 Text("На устройстве  ·  ${BuildConfig.VERSION_NAME}", color = TvColors.Link, fontSize = 17.sp)
                 Spacer(Modifier.height(10.dp))
-                val headline = when (check) {
-                    null -> "Проверяем GitHub…"
-                    is ReleaseCheck.Failure -> "Проверка не удалась"
-                    is ReleaseCheck.Published -> when (check.status) {
-                        VersionStatus.UPDATE_AVAILABLE -> "Доступна версия ${check.tag.removePrefix("v")}"
-                        VersionStatus.CURRENT -> "Установлена последняя версия"
-                        VersionStatus.LOCAL_AHEAD -> "Эта сборка новее опубликованной"
-                    }
+                val headline = when {
+                    current == null -> "Проверяем GitHub…"
+                    current is ReleaseCheck.Failure -> "Проверка не удалась"
+                    rejected -> "Обновление отклонено"
+                    stage == Step.Download -> "Загружаем обновление"
+                    stage == Step.Check -> "Проверяем файл и подпись…"
+                    ready != null -> "Версия ${ready!!.release.tag.removePrefix("v")} готова к установке"
+                    issue != null -> "Не удалось скачать обновление"
+                    release != null -> "Доступна версия ${release.tag.removePrefix("v")}"
+                    current is ReleaseCheck.Published && current.status == VersionStatus.CURRENT -> "Установлена последняя версия"
+                    else -> "Эта сборка новее опубликованной"
                 }
                 Text(headline, color = TvColors.Text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
-                when (check) {
-                    null -> Text("Ищем последний стабильный выпуск.", color = TvColors.Muted, fontSize = 17.sp)
-                    is ReleaseCheck.Failure -> Text(check.message(), color = TvColors.Error, fontSize = 17.sp)
-                    is ReleaseCheck.Published -> {
-                        Text("На GitHub  ·  ${check.tag}", color = TvColors.Muted, fontSize = 17.sp)
-                        Spacer(Modifier.height(12.dp))
-                        Text("Наведите камеру телефона на QR-код, чтобы открыть страницу выпуска.",
-                            color = TvColors.Muted, fontSize = 17.sp)
-                    }
+                val detail = when {
+                    current == null -> "Ищем последний стабильный выпуск."
+                    current is ReleaseCheck.Failure -> current.message()
+                    issue != null -> issue.orEmpty()
+                    stage == Step.Download -> bytes?.label() ?: "Получаем контрольную сумму с GitHub…"
+                    stage == Step.Check -> "Сверяем версию и издателя приложения."
+                    stage == Step.Launch -> "Подтвердите обновление в окне Android TV."
+                    ready != null && !permission -> "Разрешите установку для Twitch · Oprawa TV в настройках Android. Затем вернитесь сюда."
+                    ready != null -> "Файл проверен. Подтвердите обновление в системном окне Android TV."
+                    release != null -> "Скачайте обновление на телевизор. История, избранное и настройки сохранятся."
+                    current is ReleaseCheck.Published -> "На GitHub  ·  ${current.tag}"
+                    else -> ""
+                }
+                Text(detail, color = if (issue != null || current is ReleaseCheck.Failure) TvColors.Error else TvColors.Muted,
+                    fontSize = 17.sp)
+                if (stage == Step.Download) {
+                    Spacer(Modifier.height(14.dp))
+                    val amount = bytes?.fraction
+                    if (amount == null) androidx.compose.material3.LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(), color = TvColors.Link, trackColor = TvColors.Raised)
+                    else androidx.compose.material3.LinearProgressIndicator(progress = { amount },
+                        modifier = Modifier.fillMaxWidth(), color = TvColors.Link, trackColor = TvColors.Raised)
+                } else if (current is ReleaseCheck.Published && release == null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("QR-код открывает описание выпуска на GitHub.", color = TvColors.Muted, fontSize = 17.sp)
                 }
             }
-            if (check is ReleaseCheck.Published) ReleaseQr(check.pageUrl)
+            if (current is ReleaseCheck.Published) ReleaseQr(current.pageUrl)
         }
         Text("github.com/$RELEASE_REPOSITORY", color = TvColors.Muted, fontSize = 16.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TvAction("Назад", onBack, Modifier.focusRequester(backFocus))
-            if (result != null) {
-                TvAction("Проверить снова", {
-                    retryRequested = true
-                    attempt++
-                }, Modifier.focusRequester(retryFocus))
+            if (release != null) {
+                val action = when {
+                    downloading -> "Отменить"
+                    waiting -> "Открываем…"
+                    ready != null && !permission -> "Разрешить установку"
+                    ready != null -> "Установить"
+                    issue != null -> "Повторить загрузку"
+                    else -> "Скачать обновление"
+                }
+                TvAction(action, {
+                    when {
+                        waiting -> Unit
+                        downloading -> leave()
+                        ready != null -> install(ready!!)
+                        else -> acquire(release)
+                    }
+                }, Modifier.focusRequester(mainFocus))
+            }
+            if (!downloading && !waiting) {
+                TvAction("Назад", ::leave, Modifier.focusRequester(backFocus))
+                if (result != null && ready == null) {
+                    TvAction("Проверить снова", {
+                        issue = null
+                        rejected = false
+                        stage = Step.Lookup
+                        result = null
+                        attempt++
+                    }, Modifier.focusRequester(retryFocus))
+                }
             }
         }
     }

@@ -1,0 +1,761 @@
+package com.oprawa.twitchhome.ui
+
+import android.view.KeyEvent as AndroidKeyEvent
+import android.view.ViewConfiguration
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import coil3.compose.AsyncImage
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick as semanticLongClick
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.compose.ContentFrame
+import androidx.media3.ui.compose.state.rememberPresentationState
+import androidx.tv.material3.Text
+import com.oprawa.twitchhome.data.VodPlaybackSpeed
+import com.oprawa.twitchhome.data.VodStoryboard
+import com.oprawa.twitchhome.playback.PlaybackSession
+import com.oprawa.twitchhome.playback.PlaybackState
+import com.oprawa.twitchhome.playback.PlaybackStatus
+import com.oprawa.twitchhome.settings.AppSettings
+import com.oprawa.twitchhome.settings.ChatMode
+import com.oprawa.twitchhome.settings.ClockPlacement
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+private val PlayerBackground get() = TvColors.Background
+private val PlayerPanel get() = TvColors.Surface
+private val PlayerFocus get() = TvColors.Focus
+private val PlayerText get() = TvColors.Text
+private val PlayerMuted get() = TvColors.Muted
+
+private enum class HudControl { Rewind, PlayPause, Forward, Speed, Quality, Chat, Theater, Clock, Channel, Sound, Options }
+
+/** Owns UI layers only; the caller owns and releases [session]. */
+@OptIn(UnstableApi::class)
+@Composable
+fun PlayerScreen(
+    session: PlaybackSession,
+    title: String,
+    subtitle: String,
+    onBack: () -> Unit,
+    channelName: String = subtitle,
+    avatarUrl: String = "",
+    category: String = "",
+    viewers: Int? = null,
+    chatContent: (@Composable (AppSettings) -> Unit)? = null,
+    settings: AppSettings = AppSettings(),
+    onSettingsChange: (AppSettings) -> Unit = {},
+    onChatPreview: (Boolean?) -> Unit = {},
+    onRetry: () -> Unit = { session.retry() },
+    onControlsVisibleChanged: (Boolean) -> Unit = {},
+    isVod: Boolean = false,
+    onSpeedChange: (Float) -> Unit = {},
+    loadStoryboard: (suspend () -> VodStoryboard?)? = null,
+    onOpenChannel: (() -> Unit)? = null,
+) {
+    val state by session.state.collectAsStateWithLifecycle()
+    var hudVisible by remember(session) { mutableStateOf(true) }
+    var speedOpen by remember(session) { mutableStateOf(false) }
+    var qualityOpen by remember(session) { mutableStateOf(false) }
+    var chatSettingsOpen by remember(session) { mutableStateOf(false) }
+    var draftSettings by remember(session) { mutableStateOf(settings) }
+    var profileOrigin by remember { mutableStateOf("chat") }
+    var interaction by remember { mutableLongStateOf(0) }
+    var swallowedKey by remember { mutableStateOf<Int?>(null) }
+    var returnFocus by remember { mutableStateOf<String?>(null) }
+    val screenFocus = remember { FocusRequester() }
+    val pauseFocus = remember { FocusRequester() }
+    val qualityFocus = remember { FocusRequester() }
+    val speedFocus = remember { FocusRequester() }
+    val selectedSpeedFocus = remember { FocusRequester() }
+    val autoFocus = remember { FocusRequester() }
+    val timelineFocus = remember { FocusRequester() }
+    val theaterFocus = remember { FocusRequester() }
+    val storyboardLoader by rememberUpdatedState(loadStoryboard)
+    var storyboard by remember(session, state.mediaId) { mutableStateOf<VodStoryboard?>(null) }
+    LaunchedEffect(session, state.mediaId, loadStoryboard != null) {
+        if (state.mediaId.isNotBlank()) storyboard = storyboardLoader?.invoke()
+    }
+    var seek by remember(session) { mutableStateOf(SeekDraft()) }
+    var seekWasPlaying by remember { mutableStateOf(false) }
+    var timelineEnabled by remember(session) { mutableStateOf(false) }
+    var muted by remember(session) { mutableStateOf(session.player.volume == 0f) }
+    var savedVolume by remember(session) { mutableFloatStateOf(session.player.volume.takeIf { it > 0f } ?: 1f) }
+    var hudHeight by remember { mutableStateOf(200.dp) }
+    var videoViewport by remember(session) { mutableStateOf(IntSize.Zero) }
+    var clockHeight by remember { mutableStateOf(48.dp) }
+    val presentation = rememberPresentationState(session.player, keepContentOnReset = false)
+    val videoAspect = presentation.videoSizeDp?.let { it.width / it.height }
+        ?.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
+    val density=LocalDensity.current
+    var timelineFocused by remember { mutableStateOf(false) }
+    var focusedControl by remember { mutableStateOf(HudControl.PlayPause) }
+    val retryFocus = remember { FocusRequester() }
+    val chatFocus = remember { FocusRequester() }
+    val clockFocus = remember { FocusRequester() }
+    val optionsFocus = remember { FocusRequester() }
+    val draftFocus = remember { FocusRequester() }
+    val editor = rememberSettingsEditorState()
+    val effectiveSettings = if (chatSettingsOpen) draftSettings.let { preview ->
+        when(editor.page) {
+            SettingsEditorPage.OVERLAY -> preview.copy(chatMode=ChatMode.OVERLAY)
+            SettingsEditorPage.THEATER -> preview.copy(chatMode=ChatMode.THEATER)
+            else -> preview
+        }
+    } else settings
+    LaunchedEffect(chatSettingsOpen, effectiveSettings.chatEnabled) {
+        onChatPreview(if (chatSettingsOpen) effectiveSettings.chatEnabled else null)
+    }
+    DisposableEffect(Unit) { onDispose { onChatPreview(null) } }
+    val panelOpen = qualityOpen || speedOpen || chatSettingsOpen
+    val reportControls by rememberUpdatedState(onControlsVisibleChanged)
+    LaunchedEffect(hudVisible, panelOpen, state.status == PlaybackStatus.Error) {
+        reportControls(hudVisible || panelOpen || state.status == PlaybackStatus.Error)
+    }
+    DisposableEffect(session) { onDispose { reportControls(false) } }
+    fun closeSpeed() { returnFocus = "speed"; speedOpen = false; hudVisible = true; interaction++ }
+    fun closeQuality() { returnFocus = "quality"; qualityOpen = false; hudVisible = true; interaction++ }
+    fun openProfile(page: SettingsEditorPage, origin: String) {
+        draftSettings = settings
+        editor.reset()
+        editor.open(page)
+        profileOrigin = origin
+        qualityOpen = false
+        chatSettingsOpen = true
+        interaction++
+    }
+    fun closeProfile() {
+        returnFocus = profileOrigin
+        chatSettingsOpen = false
+        hudVisible = true
+        interaction++
+    }
+
+    fun cancelSeek() {
+        seek = seek.cancel()
+        if (seekWasPlaying) session.resume()
+        interaction++
+    }
+    fun handleBack() {
+        when {
+            seek.active -> cancelSeek()
+            chatSettingsOpen -> closeProfile()
+            qualityOpen -> closeQuality()
+            speedOpen -> closeSpeed()
+            hudVisible && state.status != PlaybackStatus.Error -> { hudVisible = false; interaction++ }
+            else -> onBack()
+        }
+    }
+    BackHandler { handleBack() }
+
+    LaunchedEffect(qualityOpen) {
+        if (qualityOpen && (state.canAutoSelectQuality || state.qualityOptions.isNotEmpty())) autoFocus.requestFocus()
+    }
+    LaunchedEffect(speedOpen) {
+        if (speedOpen) selectedSpeedFocus.requestFocus()
+    }
+    LaunchedEffect(chatSettingsOpen) {
+        if (chatSettingsOpen) draftFocus.requestFocus()
+    }
+    LaunchedEffect(hudVisible, panelOpen, state.status == PlaybackStatus.Error) {
+        // One focus owner for panel returns, including Quality opened from the error screen.
+        androidx.compose.runtime.withFrameNanos { }
+        val returning = if (!panelOpen) returnFocus else null
+        when {
+            panelOpen -> Unit
+            returning == "quality" && (state.status != PlaybackStatus.Error || state.qualityOptions.isNotEmpty()) -> qualityFocus.requestFocus()
+            returning == "speed" && state.status != PlaybackStatus.Error -> speedFocus.requestFocus()
+            returning == "chat" && state.status != PlaybackStatus.Error -> chatFocus.requestFocus()
+            returning == "theater" && state.status != PlaybackStatus.Error -> theaterFocus.requestFocus()
+            returning == "clock" && state.status != PlaybackStatus.Error -> clockFocus.requestFocus()
+            returning == "options" && state.status != PlaybackStatus.Error -> optionsFocus.requestFocus()
+            state.status == PlaybackStatus.Error -> retryFocus.requestFocus()
+            hudVisible -> pauseFocus.requestFocus()
+            else -> screenFocus.requestFocus()
+        }
+        if (!panelOpen) returnFocus = null
+    }
+    LaunchedEffect(hudVisible, interaction, panelOpen, state.isPlaying, timelineFocused, seek.active) {
+        if (hudVisible && !panelOpen && state.isPlaying && !timelineFocused && !seek.active) {
+            delay(6_000)
+            hudVisible = false
+        }
+    }
+
+    val theater = effectiveSettings.chatMode == ChatMode.THEATER
+    val showChat = chatContent != null && effectiveSettings.chatEnabled && !qualityOpen && !speedOpen
+    val showSideChat = showChat && theater
+    val clockInChat = showChat && effectiveSettings.clockPlacement == ClockPlacement.CHAT
+    val videoClockVisible = effectiveSettings.showClock && !clockInChat && !qualityOpen && !speedOpen
+    val hudChromeVisible = hudVisible && !panelOpen && state.status != PlaybackStatus.Error
+    val videoInset = if (panelOpen) 24.dp else 0.dp
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val playbackAreaWidth = maxWidth - if (panelOpen) 300.dp else 0.dp
+    Row(Modifier.fillMaxSize().background(PlayerBackground)
+        .focusRequester(screenFocus)
+        // The fullscreen key target is needed only while controls are hidden.
+        // Otherwise Android's initial focus can land here and strand D-pad navigation.
+        .onPreviewKeyEvent { event ->
+            val native = event.nativeKeyEvent
+            val code = native.keyCode
+            if (code == AndroidKeyEvent.KEYCODE_BACK && !chatSettingsOpen) {
+                // Consume before Compose focus navigation can move child focus to this root.
+                // DOWN (including repeats) does nothing; one uncancelled UP closes one layer.
+                if (native.action == AndroidKeyEvent.ACTION_UP && !native.isCanceled) handleBack()
+                true
+            } else if (swallowedKey == code) {
+                if (native.action == AndroidKeyEvent.ACTION_UP) swallowedKey = null
+                true
+            } else if (!hudVisible && !panelOpen && state.status != PlaybackStatus.Error && code in revealKeys) {
+                if (native.action == AndroidKeyEvent.ACTION_DOWN) {
+                    swallowedKey = code
+                    hudVisible = true
+                    interaction++
+                }
+                true
+            } else {
+                if (native.action == AndroidKeyEvent.ACTION_DOWN) interaction++
+                false
+            }
+        }.focusable(enabled = !hudVisible && !panelOpen && state.status != PlaybackStatus.Error)) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().background(if (panelOpen) PlayerBackground else Color.Black)) {
+            // The ContentFrame stays at the same composition location when panels change size.
+            Column(Modifier.fillMaxSize().padding(videoInset)) {
+                Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { videoViewport = it },
+                    contentAlignment = Alignment.Center) {
+                    ContentFrame(player = session.player, modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit)
+                }
+                if (panelOpen) {
+                    Column(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp)) {
+                        Text(title, color = PlayerText, fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(subtitle, color = PlayerMuted, fontSize = 13.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
+                        if (chatSettingsOpen && effectiveSettings.chatMode != draftSettings.chatMode)
+                            Text("Предпросмотр выключенного профиля", color=TvColors.Link, fontSize=12.sp)
+                    }
+                }
+            }
+
+            if (videoViewport != IntSize.Zero && (showChat && !theater || videoClockVisible)) {
+                // The frame fits the video into its viewport, leaving letterbox space outside.
+                val viewportWidth = with(density) { videoViewport.width.toDp() }
+                    .coerceAtMost((maxWidth - videoInset * 2).coerceAtLeast(0.dp))
+                val viewportHeight = with(density) { videoViewport.height.toDp() }
+                    .coerceAtMost((maxHeight - videoInset * 2).coerceAtLeast(0.dp))
+                val videoWidth = minOf(viewportWidth, viewportHeight * videoAspect)
+                val videoHeight = videoWidth / videoAspect
+                val videoTop = videoInset + (viewportHeight - videoHeight) / 2
+                val videoBottom = maxHeight - videoTop - videoHeight
+                val inset = ChatLayout.inset
+                val chatTop = maxOf(inset, if (videoClockVisible) clockHeight + 4.dp else 0.dp,
+                    if (hudChromeVisible) (videoHeight * .17f) else 0.dp)
+                val chatBottom = maxOf(inset, if (hudChromeVisible) hudHeight - videoBottom else 0.dp)
+                Box(Modifier.offset((maxWidth - videoWidth) / 2, videoTop)
+                    .size(videoWidth, videoHeight).clipToBounds().zIndex(1f)) {
+                    if (videoClockVisible) {
+                        TvClock(effectiveSettings, Modifier.align(Alignment.TopEnd)
+                            .onSizeChanged { clockHeight = with(density) { it.height.toDp() } }
+                            .padding(start = inset, end = inset, top = inset))
+                    }
+                    if (chatContent != null && showChat && !theater && !seek.active) {
+                        BoxWithConstraints(Modifier.fillMaxSize().padding(
+                            start = inset, end = inset, top = chatTop, bottom = chatBottom,
+                        )) {
+                            val animation = if (effectiveSettings.animationsEnabled) tween<androidx.compose.ui.unit.Dp>(220) else snap()
+                            val targetWidth = (videoWidth * ChatLayout.overlayWidth(effectiveSettings)).coerceAtMost(maxWidth)
+                            val targetHeight = (videoHeight * ChatLayout.overlayHeight(effectiveSettings)).coerceAtMost(maxHeight)
+                            val alignment = ChatLayout.alignment(effectiveSettings.chatPosition)
+                            val x by animateDpAsState(if (alignment == Alignment.TopEnd || alignment == Alignment.BottomEnd) maxWidth - targetWidth else 0.dp, animation)
+                            val y by animateDpAsState(if (alignment == Alignment.BottomStart || alignment == Alignment.BottomEnd) maxHeight - targetHeight else 0.dp, animation)
+                            val width by animateDpAsState(targetWidth, animation)
+                            val height by animateDpAsState(targetHeight, animation)
+                            Box(Modifier.offset {
+                                IntOffset(
+                                    x.coerceAtMost(maxWidth - width.coerceAtMost(maxWidth)).roundToPx(),
+                                    y.coerceAtMost(maxHeight - height.coerceAtMost(maxHeight)).roundToPx(),
+                                )
+                            }
+                                .width(width).height(height)) {
+                                chatContent(effectiveSettings)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.status == PlaybackStatus.Buffering) {
+                Text(if (state.firstFrameMs == null) "Подключение к видео…" else "Буферизация…",
+                    color = PlayerText, fontSize = 16.sp,
+                    modifier = Modifier.align(Alignment.Center).zIndex(2f)
+                        .background(PlayerPanel.copy(alpha = 0.92f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 20.dp, vertical = 12.dp))
+            }
+
+            if (state.status == PlaybackStatus.Error && !panelOpen) {
+                Column(Modifier.align(Alignment.Center).zIndex(2f).width(440.dp)
+                    .background(PlayerPanel, RoundedCornerShape(8.dp)).padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text("Видео недоступно", color = PlayerText, fontSize = 23.sp,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(state.error ?: "Попробуйте открыть канал заново.", color = PlayerMuted,
+                        fontSize = 16.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PlayerAction("Повторить", Modifier.focusRequester(retryFocus)) { onRetry() }
+                        if (state.qualityOptions.isNotEmpty()) {
+                            PlayerAction("Качество", Modifier.focusRequester(qualityFocus)) { qualityOpen = true }
+                        }
+                        PlayerAction("Назад") { onBack() }
+                    }
+                }
+            } else if (hudChromeVisible) {
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha=.55f), .19f to Color.Transparent,
+                    .40f to Color.Transparent, .67f to Color.Black.copy(alpha=.48f),
+                    .90f to Color.Black.copy(alpha=.80f), 1f to Color.Black.copy(alpha=.94f))))
+                val edge = if (maxWidth < 810.dp) 28.dp else 38.dp
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .onSizeChanged { hudHeight=with(density) { it.height.toDp() } }
+                    .padding(start=edge, end=edge, top=14.dp, bottom=8.dp)) {
+                    // The title leaves room for a real storyboard frame while seeking.
+                    if (!seek.active) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                            val name = channelName.ifBlank { subtitle }
+                            if (avatarUrl.isNotBlank()) AsyncImage(model=avatarUrl, contentDescription=null,
+                                modifier=Modifier.size(30.dp).clip(CircleShape).background(TvColors.Raised),
+                                contentScale=ContentScale.Crop)
+                            else if (name.isNotBlank()) Box(Modifier.size(30.dp)
+                                .background(Color(0xFF493669), CircleShape), contentAlignment=Alignment.Center) {
+                                Text(name.take(1).uppercase(Locale.ROOT), color=PlayerText, fontSize=15.sp,
+                                    fontWeight=FontWeight.Bold)
+                            }
+                            if (name.isNotBlank()) Text(name, color=PlayerText, fontSize=16.sp,
+                                fontWeight=FontWeight.SemiBold, maxLines=1, overflow=TextOverflow.Ellipsis)
+                            if (category.isNotBlank()) Text("·  $category", color=Color(0xFFD4D4DB),
+                                fontSize=14.sp, maxLines=1, overflow=TextOverflow.Ellipsis,
+                                modifier=Modifier.weight(1f, fill=false))
+                        }
+                        Text(title, color=PlayerText, fontSize=if (showSideChat) 24.sp else 27.sp,
+                            fontWeight=FontWeight.SemiBold, lineHeight=32.sp, maxLines=2,
+                            overflow=TextOverflow.Ellipsis, modifier=Modifier.padding(top=7.dp))
+                    }
+                    if (state.isLive) LiveProgress(viewers, state.showPauseAction)
+                    else VodProgress(state, seek.targetMs, timelineEnabled,
+                        Modifier.focusRequester(timelineFocus).focusProperties { down=pauseFocus },
+                        storyboard = storyboard,
+                        onFocus = { timelineFocused=it },
+                        onMove = { direction, held ->
+                            if (!seek.active && state.durationMs > 0) {
+                                seekWasPlaying=state.showPauseAction
+                                seek=seek.begin(session.player.currentPosition, state.durationMs)
+                                session.pause()
+                            }
+                            seek=seek.move(direction,held)
+                        }, onConfirm = {
+                            val result=seek.confirm(); seek=result.next
+                            result.targetMs?.let { session.seekTo(it, seekWasPlaying) }
+                        })
+                    BoxWithConstraints(Modifier.fillMaxWidth().padding(top=12.dp)) {
+                        // Side groups can vary in width, but never participate in centering play/pause.
+                        val compact = maxWidth < 690.dp
+                        val actionWidth = when {
+                            maxWidth < 510.dp -> 30.dp
+                            compact -> 34.dp
+                            maxWidth < 810.dp -> 39.dp
+                            else -> 44.dp
+                        }
+                        val gap = if (compact) 3.dp else 5.dp
+                        val capsule = Modifier.background(Color(0xD4111215), CircleShape).padding(gap)
+                        Row(capsule.align(Alignment.CenterStart), horizontalArrangement=Arrangement.spacedBy(gap),
+                            verticalAlignment=Alignment.CenterVertically) {
+                            if (onOpenChannel != null) PlayerAction("Канал", icon=PlayerGlyph.CHANNEL, iconSize=actionWidth,
+                                onFocused={ focusedControl=HudControl.Channel }, onClick=onOpenChannel)
+                            PlayerAction("Часы", Modifier.focusRequester(clockFocus), icon=PlayerGlyph.CLOCK, iconSize=actionWidth,
+                                onFocused={ focusedControl = HudControl.Clock },
+                                onLongClick={ pending -> swallowedKey=pending; openProfile(SettingsEditorPage.CLOCK,"clock") }) {
+                                onSettingsChange(settings.copy(showClock=!settings.showClock))
+                            }
+                            if (chatContent != null) {
+                                PlayerAction(if(settings.overlayEnabled) "Чат: вкл" else "Чат: выкл",
+                                    Modifier.focusRequester(chatFocus), active=settings.overlayEnabled, icon=PlayerGlyph.CHAT, iconSize=actionWidth,
+                                    onFocused={ focusedControl = HudControl.Chat },
+                                    onLongClick={ pending -> swallowedKey=pending; openProfile(SettingsEditorPage.OVERLAY,"chat") }) {
+                                    onSettingsChange(settings.toggleChat(ChatMode.OVERLAY))
+                                }
+                                PlayerAction(if(settings.theaterEnabled) "Кинотеатр: вкл" else "Кинотеатр: выкл",
+                                    Modifier.focusRequester(theaterFocus), active=settings.theaterEnabled, icon=PlayerGlyph.THEATER, iconSize=actionWidth,
+                                    onFocused={ focusedControl = HudControl.Theater },
+                                    onLongClick={ pending -> swallowedKey=pending; openProfile(SettingsEditorPage.THEATER,"theater") }) {
+                                    onSettingsChange(settings.toggleChat(ChatMode.THEATER))
+                                }
+                            }
+                        }
+                        Row(Modifier.align(Alignment.Center),
+                            horizontalArrangement=Arrangement.spacedBy(gap*2), verticalAlignment=Alignment.CenterVertically) {
+                            if (!state.isLive) PlayerAction("Назад на 10 секунд", icon=PlayerGlyph.BACK, iconSize=actionWidth,
+                                onFocused={ focusedControl = HudControl.Rewind }) { session.seekBy(-10_000) }
+                            PlayerAction(if (state.showPauseAction) "Пауза" else if (state.isLive) "К эфиру" else "Смотреть",
+                                Modifier.focusRequester(pauseFocus), icon=if(state.showPauseAction) PlayerGlyph.PAUSE else PlayerGlyph.PLAY,
+                                prominent=true, onFocused={ timelineEnabled=true; focusedControl = HudControl.PlayPause }) {
+                                if (state.showPauseAction) session.pause() else session.resume()
+                            }
+                            if (!state.isLive) PlayerAction("Вперёд на 10 секунд", icon=PlayerGlyph.FORWARD, iconSize=actionWidth,
+                                onFocused={ focusedControl = HudControl.Forward }) { session.seekBy(10_000) }
+                        }
+                        Row(capsule.align(Alignment.CenterEnd), horizontalArrangement=Arrangement.spacedBy(gap),
+                            verticalAlignment=Alignment.CenterVertically) {
+                            if (isVod && !state.isLive) PlayerAction("Скорость · ${VodPlaybackSpeed.label(state.playbackSpeed)}",
+                                Modifier.focusRequester(speedFocus), badge=VodPlaybackSpeed.label(state.playbackSpeed).replace('.', ','),
+                                iconSize=actionWidth, onFocused={ focusedControl = HudControl.Speed }) { speedOpen=true }
+                            val quality = state.activeQuality.ifBlank { "Авто" }
+                            PlayerAction("Качество", Modifier.focusRequester(qualityFocus), icon=PlayerGlyph.QUALITY,
+                                iconSize=actionWidth, badge=if (compact) null else quality.substringBefore('p').let {
+                                    if (quality.contains('p')) "${it}p" else it
+                                }, onFocused={ focusedControl = HudControl.Quality }) { qualityOpen=true }
+                            PlayerAction(if(muted) "Включить звук" else "Выключить звук",
+                                icon=if(muted) PlayerGlyph.MUTE else PlayerGlyph.SOUND,
+                                iconSize=actionWidth, onFocused={ focusedControl = HudControl.Sound }) {
+                                if (muted) session.player.volume = savedVolume else {
+                                    savedVolume = session.player.volume.takeIf { it > 0f } ?: 1f
+                                    session.player.volume = 0f
+                                }
+                                muted = session.player.volume == 0f
+                            }
+                            PlayerAction(if(chatContent==null) "Настройки часов" else "Настройки чата",
+                                Modifier.focusRequester(optionsFocus), icon=PlayerGlyph.SETTINGS, iconSize=actionWidth,
+                                onFocused={ focusedControl = HudControl.Options }) {
+                                openProfile(when {
+                                    chatContent==null -> SettingsEditorPage.CLOCK
+                                    settings.theaterEnabled -> SettingsEditorPage.THEATER
+                                    else -> SettingsEditorPage.OVERLAY
+                                }, "options")
+                            }
+                        }
+                    }
+                    val caption = if (timelineFocused) {
+                        if (seek.active) "ОК  Перейти   ·   Назад  Отменить" else "Перемотка · ← →"
+                    } else when (focusedControl) {
+                        HudControl.Channel -> "Канал"
+                        HudControl.Rewind -> "Назад на 10 секунд"
+                        HudControl.PlayPause -> ""
+                        HudControl.Forward -> "Вперёд на 10 секунд"
+                        HudControl.Speed -> "Скорость · ${VodPlaybackSpeed.label(state.playbackSpeed).replace('.', ',')}"
+                        HudControl.Quality -> "Качество · ${state.activeQuality.ifBlank { "Авто" }}"
+                        HudControl.Sound -> if (muted) "Включить звук" else "Выключить звук"
+                        HudControl.Options -> if (chatContent==null) "Настройки часов" else "Настройки чата"
+                        HudControl.Chat -> "Чат поверх видео · Долгое ОК для настройки"
+                        HudControl.Theater -> "Кинотеатр · Долгое ОК для настройки"
+                        HudControl.Clock -> "Часы · Долгое ОК для настройки"
+                    }
+                    val captionAlignment = when {
+                        timelineFocused -> TextAlign.Center
+                        focusedControl == HudControl.PlayPause || focusedControl == HudControl.Rewind ||
+                            focusedControl == HudControl.Forward -> TextAlign.Center
+                        focusedControl == HudControl.Chat || focusedControl == HudControl.Theater ||
+                            focusedControl == HudControl.Clock || focusedControl == HudControl.Channel -> TextAlign.Start
+                        else -> TextAlign.End
+                    }
+                    Text(caption, color = PlayerText, fontSize = 13.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, textAlign = captionAlignment,
+                        modifier = Modifier.fillMaxWidth().padding(top=4.dp).heightIn(min = 20.dp))
+                }
+            }
+        }
+
+        if (showSideChat) {
+            Box(Modifier.width(playbackAreaWidth * ChatLayout.theaterWidthFraction)
+                .fillMaxHeight().background(PlayerPanel)) { chatContent(effectiveSettings) }
+        }
+        if (speedOpen) {
+            Column(Modifier.width(300.dp).fillMaxHeight().background(PlayerPanel)
+                .border(1.dp, TvColors.Border).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Скорость воспроизведения", color = PlayerText, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VodPlaybackSpeed.options.forEach { speed ->
+                        val selected = speed == VodPlaybackSpeed.sanitize(state.playbackSpeed)
+                        PlayerAction(VodPlaybackSpeed.label(speed),
+                            Modifier.fillMaxWidth().then(if (selected) Modifier.focusRequester(selectedSpeedFocus) else Modifier),
+                            active = selected) {
+                            session.setPlaybackSpeed(speed)
+                            onSpeedChange(speed)
+                            closeSpeed()
+                        }
+                    }
+                }
+                PlayerAction("Назад", Modifier.fillMaxWidth()) { closeSpeed() }
+            }
+        } else if (qualityOpen) {
+            Column(Modifier.width(300.dp).fillMaxHeight().background(PlayerPanel)
+                .border(1.dp, TvColors.Border).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("Качество видео", color = PlayerText, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (state.canAutoSelectQuality) "Авто подбирает качество по скорости сети"
+                    else "Выберите качество клипа", color = PlayerMuted, fontSize = 12.sp)
+                LazyColumn(state = rememberLazyListState(initialFirstVisibleItemIndex =
+                    if(state.selectedQualityId==null) 0 else (state.qualityOptions.indexOfFirst { it.id==state.selectedQualityId }.coerceAtLeast(0) + if(state.canAutoSelectQuality) 1 else 0)),
+                    modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.canAutoSelectQuality) item {
+                        PlayerAction(if (state.selectedQualityId == null) "✓ Авто" else "Авто",
+                            Modifier.fillMaxWidth().then(if (state.selectedQualityId == null) Modifier.focusRequester(autoFocus) else Modifier)) {
+                            session.selectQuality(null); closeQuality()
+                        }
+                    }
+                    items(state.qualityOptions, key = { it.id }) { quality ->
+                        PlayerAction(if (quality.id == state.selectedQualityId) "✓ ${quality.label}" else quality.label,
+                            Modifier.fillMaxWidth().then(if (quality.id == state.selectedQualityId || (!state.canAutoSelectQuality &&
+                                state.selectedQualityId == null && quality.id == state.qualityOptions.firstOrNull()?.id)) Modifier.focusRequester(autoFocus)
+                                else Modifier)) {
+                            session.selectQuality(quality.id); closeQuality()
+                        }
+                    }
+                    if (state.qualityOptions.isEmpty()) item {
+                        Text("Варианты появятся после загрузки видео", color = PlayerMuted,
+                            fontSize = 14.sp, modifier = Modifier.padding(vertical = 12.dp))
+                    }
+                }
+                PlayerAction("Назад", Modifier.fillMaxWidth()) { closeQuality() }
+            }
+        } else if (chatSettingsOpen) {
+            Column(Modifier.width(300.dp).fillMaxHeight().background(PlayerPanel)
+                .border(1.dp, TvColors.Border).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChatSettingsControls(draftSettings, { draftSettings = it; onSettingsChange(it) }, draftFocus, state = editor,
+                        onCloseProfile = { closeProfile() })
+                }
+            }
+        }
+    }
+    }
+
+}
+
+@Composable
+private fun VodProgress(state: PlaybackState, targetMs: Long?, enabled: Boolean, modifier: Modifier,
+    storyboard: VodStoryboard?,
+    onFocus: (Boolean) -> Unit, onMove: (Int, Long) -> Unit, onConfirm: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val shown = targetMs ?: state.positionMs
+    Column(modifier.onFocusChanged { focused=it.isFocused; onFocus(it.isFocused) }
+        .semantics { contentDescription="Перемотка записи: ${if(targetMs != null) "Перейти к " else ""}${timeText(shown)}" }
+        .onPreviewKeyEvent { event ->
+            val key=event.nativeKeyEvent
+            when(key.keyCode) {
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if(key.action==AndroidKeyEvent.ACTION_DOWN) onMove(
+                        if(key.keyCode==AndroidKeyEvent.KEYCODE_DPAD_LEFT) -1 else 1, key.eventTime-key.downTime)
+                    true
+                }
+                in confirmKeys -> { if(key.action==AndroidKeyEvent.ACTION_UP && !key.isCanceled) onConfirm(); true }
+                AndroidKeyEvent.KEYCODE_DPAD_UP, AndroidKeyEvent.KEYCODE_DPAD_DOWN -> targetMs != null
+                else -> false
+            }
+        }.focusable(enabled=enabled), verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        if (targetMs != null && storyboard != null) {
+            VodStoryboardPreview(storyboard, targetMs, state.durationMs)
+        }
+        val delta = shown - state.positionMs
+        if (targetMs != null) {
+            val deltaText = (if (delta < 0) "−" else "+") + timeText(kotlin.math.abs(delta))
+            Text("Перейти к ${timeText(shown)} · $deltaText", color=PlayerText,
+                fontSize=15.sp, fontWeight=FontWeight.Medium, textAlign=TextAlign.Center,
+                modifier=Modifier.fillMaxWidth())
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min=32.dp), horizontalArrangement=Arrangement.spacedBy(12.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            Text(timeText(state.positionMs), color=PlayerText, fontSize=14.sp, fontWeight=FontWeight.SemiBold)
+            Canvas(Modifier.weight(1f).height(24.dp)) {
+                val y=size.height/2
+                val width=size.width-12.dp.toPx()
+                val start=6.dp.toPx()
+                fun x(time:Long)=start+width*(if(state.durationMs>0) time.toFloat()/state.durationMs else 0f).coerceIn(0f,1f)
+                val thickness = (if (focused) 6.dp else 4.dp).toPx()
+                val cap = androidx.compose.ui.graphics.StrokeCap.Round
+                drawLine(Color.White.copy(alpha=.30f), Offset(start,y),Offset(start+width,y),thickness,cap)
+                drawLine(Color.White.copy(alpha=.36f),Offset(start,y),Offset(x(state.bufferedPositionMs),y),thickness,cap)
+                drawLine(PlaybackPurple,Offset(start,y),Offset(x(shown),y),thickness,cap)
+                if(targetMs!=null) drawCircle(Color.White,3.dp.toPx(),Offset(x(state.positionMs),y))
+                if(focused) drawCircle(PlaybackPurple.copy(alpha=.58f),11.dp.toPx(),Offset(x(shown),y))
+                drawCircle(Color.White,(if(focused) 8.dp else 5.dp).toPx(),Offset(x(shown),y))
+            }
+            Text(if(state.durationMs>0) timeText(state.durationMs) else "—", color=PlayerText,
+                fontSize=14.sp, fontWeight=FontWeight.SemiBold)
+        }
+    }
+}
+
+private val PlaybackPurple = Color(0xFFA66DF9)
+
+@Composable
+private fun LiveProgress(viewers: Int?, playing: Boolean) {
+    // A sliding HLS window position is not the stream's age and cannot be used as a clock.
+    Row(Modifier.fillMaxWidth().heightIn(min=32.dp), horizontalArrangement=Arrangement.spacedBy(12.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        Text(if (playing) "В эфире" else "Пауза", color=PlayerText, fontSize=14.sp, fontWeight=FontWeight.SemiBold)
+        Canvas(Modifier.weight(1f).height(24.dp)) {
+            val edge = Offset(size.width-5.dp.toPx(), size.height/2)
+            drawLine(if (playing) PlaybackPurple else Color.White.copy(alpha=.62f),
+                Offset(0f, edge.y), edge, 4.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
+            drawCircle(if (playing) PlaybackPurple else Color.White,5.dp.toPx(),edge)
+        }
+        if (viewers != null) {
+            Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(7.dp).background(Color(0xFFFF354B),CircleShape))
+                Text(viewerLabel(viewers), color=PlayerText, fontSize=14.sp, fontWeight=FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerAction(label: String, modifier: Modifier = Modifier,
+    active: Boolean = false, icon: PlayerGlyph? = null, prominent: Boolean = false, badge: String? = null,
+    iconSize: androidx.compose.ui.unit.Dp = 44.dp,
+    onFocused: () -> Unit = {}, onLongClick: ((Int?) -> Unit)? = null, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    var longTriggered by remember { mutableStateOf(false) }
+    LaunchedEffect(focused, label) { if(focused) onFocused() }
+    val hasIcon = icon != null || badge != null
+    val buttonShape = if (hasIcon) CircleShape else TvShapes.Control
+    val buttonExtent = when {
+        prominent -> Modifier.size(56.dp)
+        badge != null -> Modifier.height(iconSize).width(iconSize + if (iconSize < 38.dp) 9.dp else 18.dp)
+        hasIcon -> Modifier.size(iconSize)
+        else -> Modifier
+    }
+    Box(modifier.then(buttonExtent)
+        .onFocusChanged { focused = it.isFocused; if(it.isFocused) onFocused(); if (!it.isFocused) longTriggered = false }
+        .background(when {
+            focused -> PlayerFocus
+            active -> Color(0xFF483069)
+            hasIcon -> Color(0xEE25262A)
+            else -> TvColors.Raised
+        }, buttonShape)
+        .then(if (active && focused) Modifier.border(2.dp, PlaybackPurple, buttonShape) else Modifier)
+        .onKeyEvent { event ->
+            val key = event.nativeKeyEvent
+            if (key.keyCode in confirmKeys) {
+                val held = key.isLongPress || key.eventTime - key.downTime >= ViewConfiguration.getLongPressTimeout()
+                if (key.action == AndroidKeyEvent.ACTION_DOWN && held && !longTriggered && onLongClick != null) {
+                    longTriggered = true
+                    onLongClick(key.keyCode)
+                }
+                if (key.action == AndroidKeyEvent.ACTION_UP) {
+                    if (!key.isCanceled && !longTriggered) {
+                        if (held && onLongClick != null) onLongClick(null) else onClick()
+                    }
+                    longTriggered = false
+                }
+                true // A held OK never produces a second short action on release.
+            } else false
+        }
+        .semantics(mergeDescendants = true) {
+            role = Role.Button
+            if(hasIcon) contentDescription=label
+            selected = active
+            onClick { onClick(); true }
+            if (onLongClick != null) semanticLongClick("Открыть настройки") { onLongClick(null); true }
+        }
+        .focusable().then(if(!hasIcon) Modifier.padding(horizontal = 14.dp, vertical = 11.dp) else Modifier),
+        contentAlignment = if(hasIcon) Alignment.Center else Alignment.CenterStart) {
+        if (hasIcon) {
+            val color = when {
+                focused -> PlayerBackground
+                active -> Color(0xFFE0C8FF)
+                else -> PlayerText
+            }
+            if (badge != null) {
+                Text(badge, color=color, fontSize=(if (iconSize < 38.dp) 11 else 13).sp,
+                    lineHeight=16.sp, fontWeight=FontWeight.SemiBold, maxLines=1,
+                    overflow=TextOverflow.Ellipsis)
+            } else if (icon != null) PlayerGlyph(icon, color, prominent)
+        } else Text(label, color = if (focused) PlayerBackground else PlayerText, fontSize = 14.sp,
+            fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private val confirmKeys = setOf(AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER,
+    AndroidKeyEvent.KEYCODE_NUMPAD_ENTER)
+private val revealKeys = confirmKeys + setOf(AndroidKeyEvent.KEYCODE_DPAD_UP, AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+    AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_DPAD_RIGHT)
+
+private fun timeText(timeMs: Long): String {
+    val seconds = (timeMs / 1_000).coerceAtLeast(0)
+    return if (seconds >= 3_600) String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3_600,
+        (seconds / 60) % 60, seconds % 60)
+    else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
+}

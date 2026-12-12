@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="160dp" android:height="90dp" android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#151021" android:pathData="M0,0H320V180H0Z"/>
+    <path android:fillColor="#2B1848" android:pathData="M224,0H320V180H45Z"/>
+    <path android:fillColor="#402169" android:pathData="M311,0H320V180H131Z"/>
+    <path android:fillColor="#9146FF" android:pathData="M320,90V180H230Z"/>
+    <group android:translateX="56" android:translateY="40" android:scaleX="0.02539" android:scaleY="0.02539">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M596,840 L595.8,319.1 L0,319.1 L0,1883 L297.9,2180.9 L1117,2181 L1117,1585 L596,1585 L596,1436 L1117,1436 L1117,840 Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M2755,840 L2755,1585 L2606,1585 L2606,840 L2011,840 L2011,1585 L1862,1585 L1862,840 L1266,840 L1266,1883 L1563.9,2180.9 L3351,2181 L3351,840 Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M3500,840 L4096,840 L4096,2180.9 L3500.2,2180.9 Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M3500.2,319.1 L4096,319.1 L4096,692 L3500,692 Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M5809,840 L5511,1138.3 L5511,1883 L5808.9,2180.9 L6703,2181 L6703,1585 L6107,1585 L6107,1436 L6703,1436 L6703,840 Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M7894,840 L7448,840 L7448,319 L6852,319 L6852,2181 L7447,2181 L7447,1436 L7596,1436 L7596,2181 L8192,2180.9 L8192,1138.3 Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M4841,840 L4840.7,319.1 L4245,319 L4245,1883 L4542.8,2180.9 L5362,2180.9 L5362,1585.1 L4841,1585 L4841,1436 L5362,1436 L5362,840 Z"/>
+    </group>
+    <group android:translateX="98" android:translateY="119">
+        <path android:strokeColor="#E0C9FF" android:strokeWidth="2.1" android:strokeLineJoin="round" android:pathData="M5,0C-1,0 -1,11 5,11C11,11 11,0 5,0Z M16,12V0H21C26,0 26,7 21,7H16 M31,12V0H36C41,0 41,6.5 36,6.5H31M35,6.5L40,12M45,12L50,0L55,12M47,8H53 M60,0L63,11L67,3L71,11L74,0 M79,12L84,0L89,12M81,8H87 M100,0H110M105,0V12 M115,0L120,11L125,0"/>
+    </group>
+</vector>

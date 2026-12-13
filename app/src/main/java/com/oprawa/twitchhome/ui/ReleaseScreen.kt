@@ -256,7 +256,7 @@ internal fun ReleaseScreen(
                     Text("QR-код открывает описание выпуска на GitHub.", color = TvColors.Muted, fontSize = 17.sp)
                 }
             }
-            if (current is ReleaseCheck.Published) ReleaseQr(current.pageUrl)
+            if (current is ReleaseCheck.Published) PublicLinkQr(current.pageUrl, "QR-код выпуска на GitHub")
         }
         Text("github.com/$RELEASE_REPOSITORY", color = TvColors.Muted, fontSize = 16.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -306,10 +306,10 @@ private fun ReleaseCheck.Failure.message() = when (this) {
 }
 
 @Composable
-private fun ReleaseQr(url: String) {
+internal fun PublicLinkQr(url: String, label: String) {
     // Render whole modules on pixel boundaries, including ZXing's quiet zone.
     val matrix = remember(url) { QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 1, 1) }
-    Canvas(Modifier.size(176.dp).semantics { contentDescription = "QR-код выпуска на GitHub" }) {
+    Canvas(Modifier.size(176.dp).semantics { contentDescription = label }) {
         drawRect(Color.White)
         val step = (size.minDimension / matrix.width).toInt().coerceAtLeast(1)
         val origin = (size.minDimension.toInt() - step * matrix.width) / 2

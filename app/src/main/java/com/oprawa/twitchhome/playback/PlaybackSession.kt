@@ -19,6 +19,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
@@ -69,6 +70,7 @@ data class PlaybackState(
     val firstFrameMs: Long? = null,
     val droppedFrames: Int = 0,
     val playbackSpeed: Float = 1f,
+    val vodAccess: VodAccess? = null,
 ) {
     val showPauseAction: Boolean get() = playWhenReady && status != PlaybackStatus.Ended
 }
@@ -204,8 +206,13 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
                     "Не удалось декодировать видео на этом устройстве."
                 else -> "Воспроизведение прервано (код ${error.errorCode})."
             }
+            val httpFailure = playbackErrorCauses(error)
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+            val access = httpFailure?.let {
+                vodAccessFailure(mutableState.value.mediaId, it.responseCode, it.responseBody)
+            }
             mutableState.value = mutableState.value.copy(status = PlaybackStatus.Error,
-                isPlaying = false, error = message)
+                isPlaying = false, error = message, vodAccess = access)
         }
     }
 

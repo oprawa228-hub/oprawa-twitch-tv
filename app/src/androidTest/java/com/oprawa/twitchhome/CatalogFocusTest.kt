@@ -28,6 +28,7 @@ import androidx.test.uiautomator.Until
 import com.oprawa.twitchhome.data.CatalogPage
 import com.oprawa.twitchhome.data.CatalogPager
 import com.oprawa.twitchhome.data.Channel
+import com.oprawa.twitchhome.data.Video
 import com.oprawa.twitchhome.ui.CatalogScreen
 import com.oprawa.twitchhome.ui.NavigationRail
 import com.oprawa.twitchhome.ui.CatalogNavigationLayout
@@ -53,6 +54,80 @@ import org.w3c.dom.Element
 class CatalogFocusTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val device = UiDevice.getInstance(instrumentation)
+
+    @Test fun changingArchiveRestoresSameColumnAndKeepsRemoteWorking() {
+        fun video(id: String) = Video(id, "Record $id", "", 60, "vod", "fixture")
+        val videos = mutableStateOf(listOf(video("1"), video("2"), video("3")))
+        val selected = mutableStateOf<String?>("video:2")
+        ActivityScenario.launch(CatalogFocusHostActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    TwitchTheme {
+                        CatalogScreen(title = "Home", home = true, channels = channels,
+                            videos = videos.value, selectedKey = selected.value, busy = false, error = null,
+                            onFocused = { selected.value = it }, onChannel = {}, onCategory = {}, onVideo = {}, onRetry = {})
+                    }
+                }
+            }
+            fun expect(id: String) {
+                if (!device.awaitNode(By.focused(true).descStartsWith("Record $id,"), 5_000)) {
+                    throw AssertionError("Expected record $id, selected=${selected.value}, " +
+                        "focus=${device.findObject(By.focused(true))?.contentDescription}. ${fixtureHierarchy()}")
+                }
+            }
+            expect("2")
+            // Home archive updates do not increment the pager revision.
+            scenario.onActivity { videos.value = listOf(video("4"), video("5"), video("6")) }
+            expect("5")
+            device.pressDPadRight()
+            expect("6")
+            scenario.onActivity { videos.value = listOf(video("6"), video("7")) }
+            expect("6")
+            device.pressDPadRight()
+            expect("7")
+            scenario.onActivity { videos.value = listOf(video("8")) }
+            expect("8")
+            scenario.onActivity { videos.value = emptyList() }
+            assertTrue(device.awaitNode(By.focused(true).descStartsWith("Смотреть эфир · "), 5_000))
+        }
+    }
+
+    @Test fun archiveReplacedWhileWatchingRestoresFocusOnBack() {
+        fun video(id: Int) = Video(id.toString(), "Record $id", "", 60, "vod", "fixture")
+        val videos = mutableStateOf((1..3).map(::video))
+        val selected = mutableStateOf<String?>("video:2")
+        ActivityScenario.launch(CatalogFocusHostActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    val state = rememberSaveableStateHolder()
+                    var watching by remember { mutableStateOf(false) }
+                    TwitchTheme {
+                        if (watching) {
+                            BackHandler { watching = false }
+                            TvAction("Fixture video", { watching = false })
+                        } else state.SaveableStateProvider("home") {
+                            CatalogScreen(title = "Home", home = true, channels = channels,
+                                videos = videos.value, selectedKey = selected.value, busy = false, error = null,
+                                onFocused = { selected.value = it }, onChannel = {}, onCategory = {},
+                                onVideo = { watching = true }, onRetry = {})
+                        }
+                    }
+                }
+            }
+            fun expect(id: Int) = assertTrue("Expected record $id",
+                device.awaitNode(By.focused(true).descStartsWith("Record $id,"), 5_000))
+            expect(2)
+            device.pressDPadCenter()
+            assertTrue(device.awaitNode(By.text("Fixture video"), 5_000))
+            scenario.onActivity { videos.value = (4..6).map(::video) }
+            device.pressBack()
+            expect(5)
+            device.pressDPadLeft()
+            expect(4)
+            device.pressDPadCenter()
+            assertTrue(device.awaitNode(By.text("Fixture video"), 5_000))
+        }
+    }
 
     @Test fun delayedCardsDoNotStealFocusAfterManualRailNavigation() = withCatalog { fixture ->
         focusCategoriesInRail()

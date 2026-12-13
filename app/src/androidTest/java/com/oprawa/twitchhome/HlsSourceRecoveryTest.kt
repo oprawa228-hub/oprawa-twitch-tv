@@ -8,12 +8,14 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.session.MediaController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.oprawa.twitchhome.playback.PlaybackSession
 import com.oprawa.twitchhome.playback.PlaybackStatus
+import com.oprawa.twitchhome.playback.VodAccess
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +29,42 @@ import com.google.common.util.concurrent.ListenableFuture
 @RunWith(AndroidJUnit4::class)
 class HlsSourceRecoveryTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test fun vodAccessSurvivesMedia3WrappingAndClearsOnRenewedPlaylist() {
+        val playable = FixtureSource(false, false, false, false, false, false, true)
+        val source = DataSource.Factory {
+            val delegate = playable.createDataSource()
+            object : DataSource by delegate {
+                override fun open(dataSpec: DataSpec): Long {
+                    val body = when (dataSpec.uri.lastPathSegment) {
+                        "restricted.m3u8" -> """[{"error":"Manifest is restricted"}]"""
+                        "expired.m3u8" -> """{"error":"Expired token"}"""
+                        else -> return delegate.open(dataSpec)
+                    }
+                    throw HttpDataSource.InvalidResponseCodeException(403, "Forbidden", null,
+                        emptyMap(), dataSpec, body.toByteArray())
+                }
+            }
+        }
+        lateinit var session: PlaybackSession
+        onMain { session = PlaybackSession(instrumentation.targetContext, source) }
+        try {
+            fun load(path: String, id: String) = onMain {
+                session.play("https://fixture.invalid/$path.m3u8", id, false, 1_500L, initialPlayWhenReady = false)
+            }
+            load("restricted", "vod:1")
+            await("Missing restriction from manifest") { session.state.value.vodAccess == VodAccess.RESTRICTED }
+            load("expired", "vod:2")
+            await("Expired link needs renewal") { session.state.value.vodAccess == VodAccess.REFRESH }
+            load("master", "vod:2")
+            await("Renewed VOD was not prepared") { session.player.playbackState == Player.STATE_READY }
+            onMain {
+                assertNull(session.state.value.vodAccess)
+                assertEquals(1_500L, session.player.currentPosition)
+                assertFalse(session.player.playWhenReady)
+            }
+        } finally { onMain { session.release() } }
+    }
 
     @Test fun softwareAvcProbeRecreatesDecoderOnResolutionChangeWithoutNewSource() {
         val preferredCodec = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT

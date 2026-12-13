@@ -156,6 +156,17 @@ internal fun HomeScreen(
     val latestTargets by rememberUpdatedState(targets)
     val selected by rememberUpdatedState(selectedKey)
     var focused by remember { mutableStateOf<String?>(null) }
+    // The feature feed and the archive refresh independently. Save a stable shelf
+    // and column across the player, even if the original item disappears.
+    var lastShelf by rememberSaveable { mutableStateOf("") }
+    var lastColumn by rememberSaveable { mutableIntStateOf(0) }
+    // Removing the focused node can synchronously assign focus to the first
+    // visible stream. Capture the old location before Compose detaches it.
+    val displaced = remember(rows, allowFocusRestore, revision) {
+        focused?.takeIf { allowFocusRestore && it !in targets }?.let {
+            Triple(it, lastShelf, lastColumn)
+        }
+    }
     val scrollAnchors = remember { mutableMapOf<String, Int>() }
     val focusedRow = shelves.indexOfFirst { row -> row.items.any { it.key == focused } || focused == "all:${row.key}" }
     val activeRow = shelves.getOrNull(focusedRow)?.key
@@ -163,20 +174,24 @@ internal fun HomeScreen(
     val current = liveItems.firstOrNull { it.key == focused }?.channel
     val preview = rememberCatalogVideoPreview(current, previewEnabled && allowFocusRestore,
         scroll.isScrollInProgress, resolvePreview, previewSoundEnabled)
-    LaunchedEffect(allowFocusRestore, revision) {
+    LaunchedEffect(allowFocusRestore, revision, rows) {
         if (!allowFocusRestore) return@LaunchedEffect
-        val target = selected ?: "play"
-        // Additional rows may arrive just after the streams on Activity recreation.
-        if (target !in latestTargets && (target.startsWith("category:") || target.startsWith("video:"))) {
-            repeat(12) {
-                if (target !in latestTargets && focused == null) delay(50)
-            }
+        val target = displaced?.first ?: selected ?: "play"
+        val shelf = rows.firstOrNull { it.last() == (displaced?.second ?: lastShelf) }
+        // Wait only for a missing row. A replacement within the row is immediate.
+        if (displaced == null && target !in latestTargets && shelf == null && (target.startsWith("category:") ||
+                target.startsWith("video:") || target.startsWith("later:"))) {
+            delay(600)
         }
         withFrameNanos { }
-        if (focused == null || focused !in latestTargets) {
-            val alternate = if (target.startsWith("later:") || target.startsWith("video:") ||
-                target == "all:continue" || target == "all:later") latestTargets["all:vod"] else null
-            (latestTargets[target] ?: alternate ?: latestTargets.getValue("play")).requestFocus()
+        if (displaced != null || focused == null || focused !in latestTargets) {
+            val recording = target.startsWith("later:") || target.startsWith("video:") ||
+                target == "all:continue" || target == "all:later"
+            val line = shelf ?: if (recording) rows.firstOrNull { it.last() == "all:vod" } else null
+            // The final element is the «Все» action, not a card.
+            val neighbor = line?.let { it[(displaced?.third ?: lastColumn).coerceIn(0, it.lastIndex - 1)] }
+            val request = latestTargets[target] ?: latestTargets[neighbor] ?: latestTargets.getValue("play")
+            if (!request.requestFocus()) latestTargets.getValue("play").requestFocus()
         }
     }
     LaunchedEffect(activeRow, focused, rows) {
@@ -192,6 +207,9 @@ internal fun HomeScreen(
     val actions = HomeActions(focused, directions) { key, hasFocus ->
         if (hasFocus) {
             focused = key
+            val line = rows.firstOrNull { key in it && it.last().startsWith("all:") }
+            lastShelf = line?.last().orEmpty()
+            lastColumn = line?.indexOf(key) ?: 0
             onFocused(key)
         } else if (focused == key) focused = null
     }

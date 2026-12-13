@@ -33,6 +33,10 @@ import androidx.tv.material3.Text
 import com.oprawa.twitchhome.chat.ChatClient
 import com.oprawa.twitchhome.data.*
 import com.oprawa.twitchhome.playback.PlaybackSession
+import com.oprawa.twitchhome.playback.VodAccess
+import com.oprawa.twitchhome.playback.shouldRefreshVod
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.oprawa.twitchhome.playback.PlaybackResume
 import com.oprawa.twitchhome.playback.PlaybackPolicy
 import com.oprawa.twitchhome.settings.SettingsStore
@@ -747,7 +751,7 @@ private fun TwitchApp() {
                             revision=page.revision + catalogEntryGeneration,
                             previewEnabled=settings.cardPreviewEnabled, previewSoundEnabled=settings.previewSoundEnabled,
                             resolvePreview={ liveSources.preview(it.login) },
-                            allowFocusRestore=localRows?.isEmpty() != true && !headerSelected && (!railOwnsFocus || !userNavigated) && (route.kind!="search" || route.value.isNotBlank() && !searchFiltersFocused),
+                            allowFocusRestore=menuVideo == null && localRows?.isEmpty() != true && !headerSelected && (!railOwnsFocus || !userNavigated) && (route.kind!="search" || route.value.isNotBlank() && !searchFiltersFocused),
                             onChannelDetails={navigate(Route("channel",it.login,it.name))})
                         }
                     } }
@@ -825,6 +829,9 @@ private fun TwitchApp() {
     val lifecycleOwner=LocalLifecycleOwner.current
     var resolving by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var denied by remember { mutableStateOf(false) }
+    val access by remember(session) { session.state.map { it.vodAccess }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(initialValue = null)
     var retry by remember { mutableIntStateOf(0) }
     val positions=remember(identity) { PlaybackHistory(context,identity) }
     val storyboards=remember { VodStoryboardRepository() }
@@ -864,7 +871,7 @@ private fun TwitchApp() {
     }
     LaunchedEffect(target,retry) {
         val requestStartedAtMs = SystemClock.elapsedRealtime()
-        resolving=true;error=null
+        resolving=true;error=null;denied=false
         try {
             val variants = if(target.kind=="clip") repository.resolveClipVariants(target.id) else emptyList()
             val url = when (target.kind) {
@@ -879,15 +886,28 @@ private fun TwitchApp() {
             if (target.kind == "vod") session.setPlaybackSpeed(positions.readSpeed(target.id))
             if(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))session.onBackground()
         } catch(cancel:CancellationException){throw cancel}
-        catch(e:Exception){error=if(e is TwitchException)e.message else "Не удалось подключиться. Проверьте сеть и повторите."}
+        catch(e:Exception){
+            denied = target.kind == "vod" && e is TwitchException && e.reason == TwitchError.ACCESS_DENIED
+            error=if(e is TwitchException)e.message else "Не удалось подключиться. Проверьте сеть и повторите."
+        }
         finally{resolving=false}
     }
-    val replay = if (target.kind == "vod" && chatNeeded && !resolving && error == null)
+    val renew = !resolving && error == null && shouldRefreshVod(access, retry)
+    LaunchedEffect(renew) {
+        if (renew) {
+            savePosition()
+            resolving = true
+            retry++
+        }
+    }
+    val inaccessible = denied || (!resolving && error == null && access != null && !renew)
+    val replay = if (target.kind == "vod" && chatNeeded && !resolving && error == null && access == null)
         rememberVodChat(target.id, session, repository) else ReplayChat(emptyList(), "replay_loading")
-    BackHandler(enabled=resolving||error!=null){onBack()}
+    BackHandler(enabled=resolving||error!=null||inaccessible||renew){onBack()}
     val poster = target.channel?.imageUrl ?: target.video?.imageUrl.orEmpty()
-    if(error!=null) MessageScreen("Видео недоступно",error!!,"Повторить"){retry++}
-    else if(resolving) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+    if(inaccessible) RecordingAccess(target.id, target.title, denied || access == VodAccess.RESTRICTED, onBack)
+    else if(error!=null) MessageScreen("Видео недоступно",error!!,"Повторить"){retry++}
+    else if(resolving||renew) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
         PlaybackArtwork(poster, Modifier.matchParentSize())
         ConnectingLabel()
     }

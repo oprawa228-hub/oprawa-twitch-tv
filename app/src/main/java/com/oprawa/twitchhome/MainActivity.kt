@@ -187,22 +187,17 @@ private fun TwitchApp() {
         else -> null
     }
     var playerControlsVisible by remember { mutableStateOf(false) }
-    var railChannelPreview by remember { mutableStateOf<Channel?>(null) }
+    var railChannelPreview by remember(identity) { mutableStateOf<Channel?>(null) }
     var focusedRailChannelId by remember { mutableStateOf<String?>(null) }
     var catalogEntryGeneration by remember { mutableLongStateOf(0L) }
     var settingsOpen by navigation.settingsOpen
     var accountOpen by navigation.accountOpen
-    var railPreviewOrigin by navigation.railPreviewOrigin
     var aboutOpen by navigation.aboutOpen
     // Let the rail move focus to a live neighbour without committing the transient route.
     LaunchedEffect(shortcuts) {
         val shown = railChannelPreview ?: return@LaunchedEffect
         val fresh = shortcuts.firstOrNull { it.id == shown.id }
         railChannelPreview = fresh
-        if (fresh == null && route.kind == "rail-channel") {
-            route = railPreviewOrigin ?: Route("home", title = "Главная")
-            railPreviewOrigin = null
-        }
     }
     // Android may place initial focus in the first rail item before data arrives.
     // Only a deliberate remote move should prevent the catalog's initial restoration.
@@ -230,7 +225,7 @@ private fun TwitchApp() {
         val signedIn = authState.loggedIn
         var helix = HelixCatalogRepository(auth::helixGet)
         var recordingChannels = emptyList<Channel>()
-        val cacheable = requested.kind !in setOf("following", "rail-channel", "account", "library")
+        val cacheable = requested.kind !in setOf("following", "account", "library")
         val existing = if (cacheable) catalogCache.remove(requested.key) else null
         val result = existing ?: CatalogPager<CatalogItem>({ it.key },
             allowEmptyPageProgress = requested.kind == "recordings") { after ->
@@ -288,7 +283,7 @@ private fun TwitchApp() {
             catalogCache[requested.key] = result
             while (catalogCache.size > 3) {
                 val oldest = catalogCache.keys.firstOrNull {
-                    it != requested.key && it != railPreviewOrigin?.key && history.none { entry -> entry.key == it }
+                    it != requested.key && history.none { entry -> entry.key == it }
                 } ?: break
                 catalogCache.remove(oldest)?.cancel()
                 searches.remove(oldest)
@@ -351,7 +346,7 @@ private fun TwitchApp() {
         } else null
     val awaitingFollows = route.kind == "recordings" && authState.loggedIn && !followingState.initialized
     val waitingForCatalog = when {
-        route.kind in setOf("search", "rail-channel", "account", "library") -> false
+        route.kind in setOf("search", "account", "library") -> false
         inFavorites -> false
         isFollowing || awaitingFollows ->
             followingState.channels.isEmpty() && !followingState.initialized && followingState.error == null
@@ -371,8 +366,6 @@ private fun TwitchApp() {
         else -> "Рекомендации"
     })
     fun restoreRailOrigin() {
-        railPreviewOrigin?.let { route = it }
-        railPreviewOrigin = null
         railChannelPreview = null
         userNavigated = false
         catalogEntryGeneration++
@@ -385,7 +378,6 @@ private fun TwitchApp() {
     fun showCatalog(next: Route) {
         // Explicit navigation restores content focus. Only a deliberate rail hover keeps it.
         userNavigated = false
-        railPreviewOrigin = null
         railChannelPreview = null
         catalogEntryGeneration++
         if (next.kind == "search") query = next.value
@@ -462,7 +454,7 @@ private fun TwitchApp() {
         }
     }
     fun back() {
-        if (railPreviewOrigin != null) {
+        if (railOwnsFocus && userNavigated || railChannelPreview != null) {
             restoreRailOrigin();railOwnsFocus=false
             return
         }
@@ -497,7 +489,7 @@ private fun TwitchApp() {
     }
     LaunchedEffect(watching) { playerControlsVisible = watching != null }
     LaunchedEffect(pager, route.kind != "recordings" || followingState.initialized) {
-        val usesPager = route.kind !in setOf("following", "rail-channel", "account", "search", "library") &&
+        val usesPager = route.kind !in setOf("following", "account", "search", "library") &&
             (route.kind != "recordings" || !authState.loggedIn || followingState.initialized)
         if (usesPager && !pager.state.value.initialized) pager.loadNext()
     }
@@ -541,33 +533,19 @@ private fun TwitchApp() {
             false
         }, waitingForContent = waitingForCatalog, rail = { needsFocus ->
             NavigationRail(selected=railChannelPreview?.let { "live:${it.id}" } ?: sectionFor(route),
-                // Only explicit commit/back owns the preview origin. Removing an offline
-                // quick channel may briefly report false before its neighbour gains focus.
                 onFocusOwnership={ owns -> railOwnsFocus=owns },
                 allowExpand=userNavigated,
                 needsInitialFocus=needsFocus,
                 animationsEnabled=settings.animationsEnabled,
-                onChannelFocusChanged={focusedRailChannelId=it},
-                onPreview={ section -> if(userNavigated) {
-                    val origin = railPreviewOrigin ?: route
-                    if (section == sectionFor(origin)) {
-                        route = origin
-                        railPreviewOrigin = null
-                        railChannelPreview = null
-                    } else if (route.kind != section) {
-                        railPreviewOrigin = origin
-                        railChannelPreview = null
-                        route = sectionRoute(section)
-                    }
-                } },
+                onChannelFocusChanged={ id ->
+                    focusedRailChannelId=id
+                    if (id == null) railChannelPreview=null
+                },
                 accountName=if(authState.loggedIn)authState.displayName else "",
                 following=FollowingSidebarState(shortcuts, authState.loggedIn,
                     followingState.loading,followingState.initialized,followingState.error, favoriteIds, unknownFavorites),
-                onChannelPreview={ ch -> if(userNavigated) {
-                    if(railPreviewOrigin==null) railPreviewOrigin=route
-                    railChannelPreview=ch
-                    route=Route("rail-channel",ch.id,ch.name)
-                } },
+                // The live preview is transient UI. It never replaces the selected route or pager.
+                onChannelPreview={ ch -> if(userNavigated && focusedRailChannelId == ch.id) railChannelPreview=ch },
                 onChannelSelect={ ch -> restoreRailOrigin();openChannel(ch) },
                 onChannelDetails={ ch -> restoreRailOrigin();navigate(Route("channel",ch.login,ch.name)) },
                 onSelect={section ->
@@ -575,7 +553,7 @@ private fun TwitchApp() {
                     when(section) {
                         "settings" -> { restoreRailOrigin();settingsOpen=true }
                         else -> {
-                            val origin = railPreviewOrigin ?: route
+                            val origin = route
                             when {
                                 section == sectionFor(origin) -> {
                                     if (section == "home" && origin.kind == "home") {
@@ -595,7 +573,7 @@ private fun TwitchApp() {
                     }
                 })
         }) {
-            Column(Modifier.fillMaxSize().catalogArrival(route.key, settings.animationsEnabled)) {
+            Column(Modifier.fillMaxSize().catalogArrival(railChannelPreview?.let { "live:${it.id}" } ?: route.key, settings.animationsEnabled)) {
                 if(route.kind=="account") {
                     AccountScreen(auth, settings.animationsEnabled, onBack={back()}, profile=accountProfile)
                 } else if (oldFavorite != null) {
@@ -604,7 +582,7 @@ private fun TwitchApp() {
                         toggleFavorite(oldFavorite)
                         back()
                     }
-                } else if(route.kind=="rail-channel" && railChannelPreview != null) {
+                } else if(railChannelPreview != null) {
                     SidebarChannelPreview(railChannelPreview!!, settings.cardPreviewEnabled && focusedRailChannelId==railChannelPreview?.id,
                         settings.previewSoundEnabled, settings.animationsEnabled) { liveSources.preview(it.login) }
                 } else {
@@ -781,7 +759,7 @@ private fun TwitchApp() {
             eligible=watching?.kind in setOf("live", "vod"), soundEnabled=settings.notificationSoundEnabled,
             animationsEnabled=settings.animationsEnabled, loadLiveMessage={ repository.liveMessage(it) },
             blocked=!appForeground || settingsOpen || aboutOpen || accountOpen || watching!=null && playerControlsVisible,
-            currentLogin=watching?.login ?: railChannelPreview?.login.takeIf { route.kind=="rail-channel" },
+            currentLogin=watching?.login ?: railChannelPreview?.login,
             modifier=Modifier.align(Alignment.TopCenter).padding(top=20.dp))
         if(route.kind!="home" && settings.showClock && watching==null && !settingsOpen && !aboutOpen && !accountOpen)
             TvClock(settings, Modifier.align(Alignment.TopEnd).padding(end=28.dp,top=18.dp))

@@ -23,7 +23,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -32,17 +31,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
-import androidx.tv.material3.LocalTextStyle
 import com.oprawa.twitchhome.data.Channel
 import kotlinx.coroutines.delay
 import kotlin.math.cos
@@ -64,22 +60,12 @@ private data class RailEntry(val key: String, val label: String)
 private val entries = listOf(RailEntry("search", "Поиск"), RailEntry("home", "Главная"), RailEntry("following", "Каналы"),
     RailEntry("recordings", "Записи"), RailEntry("categories", "Категории"),
     RailEntry("streams", "Рекомендации"))
-private val railLabelSize = 14.sp
-private val compactRailWidth = 66.dp
-private val expandedRailWidth: Dp
-    @Composable get() {
-        val measurer = rememberTextMeasurer()
-        val density = LocalDensity.current
-        val labelStyle = LocalTextStyle.current.copy(fontSize = railLabelSize, fontWeight = FontWeight.SemiBold)
-        return remember(measurer, density, labelStyle) {
-            val labelPx = (entries.map { it.label } + "Настройки").maxOf {
-                measurer.measure(it, labelStyle, maxLines = 1).size.width
-            }
-            // Outer padding 2×10, row padding 2×8, icon 30 and gap 12 dp.
-            // Allow a little room for rounding across the separately measured children.
-            maxOf(190.dp, 88.dp + with(density) { labelPx.toDp() })
-        }
-    }
+// OprawaTube: same edge, row centres, icon lane and label baseline at 960 × 540 dp.
+private val compactRailWidth = 67.dp
+private val expandedRailWidth = 265.dp
+private val railShape = androidx.compose.foundation.shape.RoundedCornerShape(11.dp)
+private val railWhite = Color(0xFFF8F9FA)
+private val railPanel = Color(0xFF252729)
 
 /** Both panes share a measured edge, including during a reversed D-pad transition. */
 @Composable
@@ -105,7 +91,6 @@ fun NavigationRail(
     accountName: String,
     modifier: Modifier = Modifier,
     onFocusOwnership: (Boolean) -> Unit = {},
-    onPreview: (String) -> Unit = {},
     following: FollowingSidebarState = FollowingSidebarState(signedIn = accountName.isNotBlank()),
     onChannelPreview: (Channel) -> Unit = {},
     onChannelSelect: (Channel) -> Unit = {},
@@ -117,17 +102,17 @@ fun NavigationRail(
 ) {
     BoxWithConstraints(modifier.fillMaxHeight()) {
     // Six destinations + Settings + spacing/divider; only show complete shortcut rows.
-    val capacity = ((maxHeight - 354.dp) / 45.dp).toInt().coerceIn(0, 4)
+    val capacity = ((maxHeight - 362.dp) / 43.dp).toInt().coerceIn(0, 4)
     var railFocused by remember { mutableStateOf(false) }
     val expanded = railFocused && allowExpand
     val motion = rememberPreviewMotionEnabled(animationsEnabled)
     val openWidth = expandedRailWidth
     val width = animateDpAsState(if (expanded) openWidth else compactRailWidth,
-        animationSpec = if (motion) tween(if (expanded) 185 else 145) else snap(), label = "navigation width")
+        animationSpec = if (motion) tween(192) else snap(), label = "navigation width")
     val labelsVisible by remember { derivedStateOf { width.value > compactRailWidth } }
     // Derive text opacity from the same edge that moves the catalog. A quick reversal
     // never starts a second transition, changes row bounds or delays accepting input.
-    val labelModifier = Modifier.revealedTextWidth(openWidth - 80.dp).graphicsLayer {
+    val labelModifier = Modifier.revealedTextWidth(openWidth - 84.dp).graphicsLayer {
         val progress = (width.value - compactRailWidth) / (openWidth - compactRailWidth)
         alpha = ((progress - .15f) / .70f).coerceIn(0f, 1f)
     }
@@ -185,7 +170,7 @@ fun NavigationRail(
         val panel = measurable.measure(constraints.copy(minWidth = pixels, maxWidth = pixels))
         layout(panel.width, panel.height) { panel.placeRelative(0, 0) }
     }.fillMaxHeight()
-        .background(TvColors.Surface)
+        .background(if (expanded) Color(0xFF131517) else Color(0xFF101113))
         .onFocusChanged {
             railFocused = it.hasFocus
             onFocusOwnership(it.hasFocus)
@@ -209,13 +194,12 @@ fun NavigationRail(
                 }
             }
         }
-        .focusGroup().padding(horizontal = 10.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        .focusGroup().padding(start = 13.dp, end = 13.dp, top = 24.dp, bottom = 23.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
         entries.forEachIndexed { index, entry ->
             RailRow(entry.label, entry.key == selected, labelsVisible, labelModifier,
                 modifier = Modifier.focusRequester(requesters.getValue(entry.key)),
                 onFocused = { focusedKey = entry.key; onChannelFocusChanged(null) },
-                onPreview = { if (entry.key != "search") onPreview(entry.key) },
                 onSelect = { onSelect(entry.key) },
                 onDirection = { direction ->
                     when {
@@ -235,9 +219,9 @@ fun NavigationRail(
                 }) { ink -> RailIcon(entry.key, ink) }
         }
         if (channels.isNotEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp).height(1.dp).background(TvColors.Border))
+            Box(Modifier.padding(start = 6.dp, top = 7.dp, bottom = 6.dp).size(28.dp, 1.dp).background(railPanel))
             Column(modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 channels.forEachIndexed { index, channel ->
                     androidx.compose.runtime.key(channel.id) {
                     RailRow(channel.name, selected == "live:${channel.id}", labelsVisible, labelModifier,
@@ -249,7 +233,7 @@ fun NavigationRail(
                             else -> "${homeViewerCount(channel.viewers)} зрителей"
                         },
                         onFocused = { focusedKey = "live:${channel.id}"; onChannelFocusChanged(channel.id) },
-                        onPreview = { onChannelPreview(channel) }, previewDelay = 250,
+                        onPreview = { onChannelPreview(channel) },
                         onSelect = { onChannelSelect(channel) },
                         onLongSelect = { onChannelDetails(channel) },
                         onDirection = { direction ->
@@ -273,7 +257,7 @@ fun NavigationRail(
         } else Spacer(Modifier.weight(1f))
         RailRow("Настройки", selected == "settings", labelsVisible, labelModifier,
             modifier = Modifier.focusRequester(requesters.getValue("settings")),
-            onFocused = { focusedKey = "settings"; onChannelFocusChanged(null) }, onPreview = {},
+            onFocused = { focusedKey = "settings"; onChannelFocusChanged(null) },
             onSelect = { onSelect("settings") },
             onDirection = { direction -> when (direction) {
                 AndroidKeyEvent.KEYCODE_DPAD_DOWN -> true
@@ -298,16 +282,19 @@ fun NavigationRail(
 
 @Composable
 private fun RailRow(label: String, active: Boolean, labelsVisible: Boolean, labelModifier: Modifier, modifier: Modifier,
-    description: String = label, detail: String? = null, previewDelay: Long = 120, onFocused: () -> Unit,
-    onPreview: () -> Unit, onSelect: () -> Unit, onLongSelect: (() -> Unit)? = null,
+    description: String = label, detail: String? = null, onFocused: () -> Unit,
+    onPreview: (() -> Unit)? = null, onSelect: () -> Unit, onLongSelect: (() -> Unit)? = null,
     onDirection: (Int) -> Boolean, icon: @Composable (Color) -> Unit) {
     var focused by remember { mutableStateOf(false) }
     var longActivated by remember { mutableStateOf(false) }
     var pressedKey by remember { mutableIntStateOf(AndroidKeyEvent.KEYCODE_UNKNOWN) }
-    val preview by rememberUpdatedState(onPreview)
-    LaunchedEffect(focused) { if (focused) { delay(previewDelay); preview() } }
-    val ink = if (focused) TvColors.Background else TvColors.Text
-    Row(modifier.fillMaxWidth().height(42.dp)
+    // Only live rows are allowed to schedule previews. Leaving a row cancels the job.
+    if (onPreview != null && focused) {
+        val preview by rememberUpdatedState(onPreview)
+        LaunchedEffect(Unit) { delay(150); preview() }
+    }
+    val ink = when { focused -> Color(0xFF0B0C0E); active -> railWhite; else -> Color(0xFFB7BBC1) }
+    Row(modifier.fillMaxWidth().height(41.dp)
         .focusProperties { left = FocusRequester.Cancel }
         .onFocusChanged {
             focused = it.isFocused
@@ -350,20 +337,14 @@ private fun RailRow(label: String, active: Boolean, labelsVisible: Boolean, labe
             if (onLongSelect != null) onLongClick("Открыть канал") { onLongSelect(); true }
         }
         .focusable()
-        .background(when { focused -> TvColors.Focus; active -> TvColors.Raised; else -> Color.Transparent }, TvShapes.Control)
-        .border(1.dp, if (active && !focused) TvColors.Border else Color.Transparent, TvShapes.Control)
-        .drawBehind {
-            if (active) drawLine(TvColors.Text, Offset(-5.dp.toPx(), size.height * .30f),
-                Offset(-5.dp.toPx(), size.height * .70f), 3.dp.toPx(), StrokeCap.Round)
-        }
-        .padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        .background(when { focused -> railWhite; active -> railPanel; else -> Color.Transparent }, railShape),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) { icon(ink) }
+        Box(Modifier.size(41.dp), contentAlignment = Alignment.Center) { icon(ink) }
         if (labelsVisible) Column(Modifier.weight(1f).then(labelModifier)) {
-            Text(label, color = ink, fontSize = railLabelSize,
+            Text(label, color = ink, fontSize = if (detail == null) 16.sp else 15.sp,
                 lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                fontWeight = if (active || focused || detail != null) FontWeight.SemiBold else FontWeight.Normal)
+                fontWeight = if (focused || detail != null) FontWeight.Bold else FontWeight.Normal)
             if (detail != null) Text(detail, color = if (focused) Color(0xFF464652) else TvColors.Muted,
                 fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -391,7 +372,7 @@ private fun RailChannelAvatar(channel: Channel, favorite: Boolean) {
 /** Simple, consistent 24-unit outlined symbols; no extra icon font or remote assets. */
 @Composable
 private fun RailIcon(kind: String, color: Color) {
-    Canvas(Modifier.size(22.dp)) {
+    Canvas(Modifier.size(23.dp)) {
         val unit = size.width / 24f
         fun point(x: Float, y: Float) = Offset(x * unit, y * unit)
         val stroke = Stroke(1.8f * unit, cap = StrokeCap.Round)

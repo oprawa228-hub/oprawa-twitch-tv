@@ -38,7 +38,6 @@ internal class NavigationMemory {
     val history = mutableStateListOf<Route>()
     val selections = mutableStateMapOf<String, String>()
     val watching = mutableStateOf<Watching?>(null)
-    val railPreviewOrigin = mutableStateOf<Route?>(null)
     val settingsOpen = mutableStateOf(false)
     val accountOpen = mutableStateOf(false)
     val aboutOpen = mutableStateOf(false)
@@ -63,12 +62,6 @@ internal class TwitchActivityState(application: Application) : AndroidViewModel(
             }
         }
         account = nextAccount
-        // A rail hover is transient. Re-enter the committed destination when its
-        // temporary preview and requesting focus nodes were disposed with the Activity.
-        navigation.railPreviewOrigin.value?.let {
-            navigation.route.value = it
-            navigation.railPreviewOrigin.value = null
-        }
         return navigation
     }
 

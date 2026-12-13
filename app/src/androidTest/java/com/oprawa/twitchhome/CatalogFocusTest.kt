@@ -108,8 +108,8 @@ class CatalogFocusTest {
         assertFocusRemains(requireNotNull(railDescription))
     }
 
-    @Test fun railFocusPreviewsWithoutOkAndBackRestoresTheSelectedCard() =
-        withCatalog("channel:item7", previewRoutes = true) { fixture ->
+    @Test fun railFocusKeepsSectionAndBackRestoresTheSelectedCard() =
+        withCatalog("channel:item7", enableMenu = true) { fixture ->
             val longPage = (1..18).map {
                 Channel("item$it", "item$it", "Fixture item$it", "Rail preview fixture", "Test", "")
             }
@@ -124,10 +124,9 @@ class CatalogFocusTest {
             while (!fixture.railHasFocus.get() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(25)
             if (!fixture.railHasFocus.get()) throw AssertionError("Left from item 7: railHasFocus=false. ${fixtureHierarchy()}")
             device.pressDPadUp()
-            if (!device.awaitNode(By.text("Focus fixture · categories"), 5_000))
-                throw AssertionError("Up from rail did not preview categories. railHasFocus=${fixture.railHasFocus.get()}. ${fixtureHierarchy()}")
-            assertTrue(device.awaitNode(By.text("Preview item1"), 5_000))
-            assertTrue("The loaded preview took focus from the menu", fixture.railHasFocus.get())
+            assertFocusRemains("Категории")
+            assertTrue(device.hasObject(By.text("Focus fixture")))
+            assertFalse(device.hasObject(By.text("Focus fixture · categories")))
             device.pressBack()
             assertTrue("Back did not return the previous section",
                 device.awaitNode(By.text("Focus fixture"), 5_000))
@@ -225,7 +224,7 @@ class CatalogFocusTest {
         }
     }
 
-    private fun withCatalog(selectedKey: String? = null, previewRoutes: Boolean = false,
+    private fun withCatalog(selectedKey: String? = null, enableMenu: Boolean = false,
         home: Boolean = false, check: (Fixture) -> Unit) {
         val fixture = Fixture(selectedKey)
         val initialRoute = if (home) "home" else "streams"
@@ -236,16 +235,11 @@ class CatalogFocusTest {
                         val routeState = rememberSaveableStateHolder()
                         var railOwnsFocus by remember { mutableStateOf(false) }
                         var route by remember { mutableStateOf(initialRoute) }
-                        var previewOrigin by remember { mutableStateOf<String?>(null) }
-                        // Page revision must not reset deliberate navigation. The route-enabled
-                        // case also exercises Back from a rail preview to the original catalog.
                         var userNavigated by remember { mutableStateOf(false) }
                         val page = fixture.page.value
                         // Host route bookkeeping mirrors MainActivity; the actual rail, grid,
                         // delayed focus restore and every input remain production controls.
-                        BackHandler(enabled = previewOrigin != null && railOwnsFocus) {
-                            route = requireNotNull(previewOrigin)
-                            previewOrigin = null
+                        BackHandler(enabled = enableMenu && railOwnsFocus) {
                             railOwnsFocus = false
                             userNavigated = false
                         }
@@ -258,12 +252,9 @@ class CatalogFocusTest {
                         }, waitingForContent = page.channels.isEmpty() && page.busy, rail = { needsFocus ->
                             NavigationRail(selected = route, accountName = "",
                                 needsInitialFocus = needsFocus, allowExpand = userNavigated,
-                                onSelect = { userNavigated = false },
-                                onPreview = { section ->
-                                    if (previewRoutes && userNavigated && route != section) {
-                                        if (previewOrigin == null) previewOrigin = route
-                                        route = section
-                                    }
+                                onSelect = { section ->
+                                    userNavigated = false
+                                    if (enableMenu) route = section
                                 },
                                 onFocusOwnership = {
                                     railOwnsFocus = it

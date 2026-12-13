@@ -27,8 +27,7 @@ class ActivityRestorationTest {
                 val nav = host.attachNavigation(true, "Fixture account")
                 nav.history.add(Route("search", "fixture"))
                 nav.selections[origin.key] = "video:7"
-                nav.route.value = Route("rail-channel", "other")
-                nav.railPreviewOrigin.value = origin
+                nav.route.value = origin
             }
             scenario.recreate()
             scenario.onActivity { activity ->

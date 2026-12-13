@@ -78,18 +78,16 @@ class TvNavigationTest {
         SettingsStore(instrumentation.targetContext).save(initialSettings)
     }
 
-    @Test fun remoteFocusPreviewsCatalogSectionsAndSettingsRemainsTheOnlyBottomDestination() {
+    @Test fun remoteFocusPreservesCatalogSectionsAndSettingsRemainsTheOnlyBottomDestination() {
         assertFalse(device.hasObject(By.descStartsWith("Аккаунт: ")))
         assertFalse(device.hasObject(By.descStartsWith("О приложении: ")))
         assertFalse(device.hasObject(By.desc("Войти в Twitch")))
-        focusDescription("Категории") // No OK: the focused section must preview itself.
-        awaitCatalogTitle("Категории")
-        assertFalse("Фокус не сменил раздел", hasCatalogTitle("Рекомендации"))
-        assertTrue("Заголовок категорий не появился", device.findObjects(By.text("Категории")).size >= 2)
-        awaitCatalogSettled()
-        assertTrue("Загрузка украла фокус у раздела", targetOrAncestorHasFocus(device.findObject(By.desc("Категории"))!!))
+        focusDescription("Категории")
+        SystemClock.sleep(450)
+        assertTrue(hasCatalogTitle("Рекомендации"))
+        assertFalse(hasCatalogTitle("Категории"))
+        assertTrue(targetOrAncestorHasFocus(device.findObject(By.desc("Категории"))!!))
         focusDescription("Рекомендации")
-        awaitCatalogTitle("Рекомендации")
         openSettings()
         assertNotNull(device.findObject(By.descStartsWith("Аккаунт: ")))
         assertNotNull(device.findObject(By.descStartsWith("О приложении: ")))
@@ -101,38 +99,31 @@ class TvNavigationTest {
         assertEquals(packageName, device.currentPackageName)
     }
 
-    @Test fun railPreviewBackRestoresTheOriginalCardAndScrollPosition() {
+    @Test fun railBackRestoresTheOriginalCardAndScrollPosition() {
         val card = device.findObject(By.focused(true)) ?: throw AssertionError("Нет фокуса карточки")
         val original = card.contentDescription ?: throw AssertionError("Для проверки нужен каталог эфиров")
         assertTrue(original.contains("В ЭФИРЕ"))
         val top = card.visibleBounds.top
         focusDescription("Категории")
-        awaitCatalogTitle("Категории")
-        awaitCatalogSettled()
+        SystemClock.sleep(400)
+        assertTrue(hasCatalogTitle("Рекомендации"))
+        assertFalse(hasCatalogTitle("Категории"))
         assertTrue(targetOrAncestorHasFocus(device.findObject(By.desc("Категории"))!!))
         device.pressBack()
         awaitCatalogTitle("Рекомендации")
         awaitCatalogSettled()
         val restored = device.findObject(By.focused(true)) ?: throw AssertionError("Back потерял фокус")
-        assertEquals("Back после предпросмотра вернул другую карточку", original, restored.contentDescription)
-        assertEquals("Back после предпросмотра сдвинул каталог", top, restored.visibleBounds.top)
+        assertEquals("Back из меню вернул другую карточку", original, restored.contentDescription)
+        assertEquals("Back из меню сдвинул каталог", top, restored.visibleBounds.top)
         assertFalse(device.hasObject(By.text("Выйти из Twitch?")))
     }
 
     @Test fun searchOpensWithTheQueryFieldFocused() {
-        focusDescription("Каналы")
-        awaitCatalogTitle("Каналы")
-        // Home lies between Channels and Search. Its legitimate hover preview can
-        // open when the device takes longer than 120 ms to process the two Up events.
-        // Settle there first, then isolate the single transition into Search.
-        focusDescription("Главная")
-        val hero = By.descStartsWith("Смотреть эфир · ")
-        assertTrue("Не открылся предпросмотр главной", device.awaitNode(hero, 8_000))
-        val before = requireNotNull(device.findObject(hero)).contentDescription
-        focusDescription("Поиск")
-        SystemClock.sleep(300)
-        refreshAccessibility()
-        assertTrue("Фокус поиска не должен заменять текущий каталог", device.hasObject(By.desc(before)))
+        listOf("Каналы", "Главная", "Поиск").forEach {
+            focusDescription(it)
+            SystemClock.sleep(300)
+            assertTrue("Фокус на $it заменил текущий каталог", hasCatalogTitle("Рекомендации"))
+        }
         assertFalse("Ввод доступен только после OK", device.hasObject(By.clazz("android.widget.EditText")))
         device.pressDPadCenter()
         assertTrue("Поиск не открыл поле ввода",

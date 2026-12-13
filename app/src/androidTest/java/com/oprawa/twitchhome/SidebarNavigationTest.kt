@@ -38,25 +38,16 @@ class SidebarNavigationTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val device = UiDevice.getInstance(instrumentation)
 
-    @Test fun sectionFocusPreviewsAndRightCommitsWithoutAnotherRouteChange() = withSidebar { _ ->
-        focus("Каналы")
-        assertTrue(device.awaitNode(By.text("Каталог following"), 3_000))
-        device.pressDPadUp()
-        assertFocused("Главная")
-        val hero = By.desc("Смотреть эфир · Body card")
-        assertTrue("Home preview did not open", device.awaitNode(hero, 3_000))
-        device.pressDPadUp()
-        assertFocused("Поиск")
-        // Search opens only on an explicit selection. Wait longer than the rail preview delay.
-        SystemClock.sleep(250)
-        assertTrue("Search focus must preserve the home preview", device.hasObject(hero))
-        focus("Категории")
+    @Test fun movingAcrossDestinationsKeepsTheCatalogUntilOk() = withSidebar { _ ->
+        listOf("Каналы", "Главная", "Поиск", "Записи", "Категории").forEach { label ->
+            focus(label)
+            SystemClock.sleep(350)
+            assertFocused(label)
+            assertTrue("Focus changed the section at $label", device.hasObject(By.text("Каталог streams")))
+        }
+        device.pressDPadCenter()
         assertTrue(device.awaitNode(By.text("Каталог categories"), 3_000))
-        assertFocused("Категории")
-        device.pressDPadRight()
-        assertTrue("Right did not move focus into the already-previewed catalog",
-            device.awaitNode(By.focused(true).descStartsWith("Body card,"), 5_000))
-        assertTrue(device.hasObject(By.text("Каталог categories")))
+        assertTrue(device.awaitNode(By.focused(true).descStartsWith("Body card,"), 5_000))
         assertFalse(device.hasObject(By.desc("Аккаунт")))
         assertFalse(device.hasObject(By.desc("О приложении")))
     }
@@ -142,8 +133,8 @@ class SidebarNavigationTest {
 
     @Test fun leftFromLowerCatalogRowReturnsToItsSection() = withSidebar { _ ->
         focus("Категории")
+        device.pressDPadCenter()
         assertTrue(device.awaitNode(By.text("Каталог categories"), 3_000))
-        device.pressDPadRight()
         assertFocused("Body card,", prefix = true)
         device.pressDPadDown()
         device.pressDPadDown()
@@ -170,6 +161,17 @@ class SidebarNavigationTest {
         assertTrue(device.awaitNode(By.text("Поиск"), 3_000, present = false))
         val (after, _) = awaitMenuLayout { it == compactRail }
         assertEquals(before, after)
+    }
+
+    @Test fun leavingALiveShortcutRestoresContentWithoutSelectingSettings() = withSidebar { _ ->
+        focus("Charlie, в эфире", prefix = true)
+        assertTrue(device.awaitNode(By.text("Предпросмотр Charlie"), 3_000))
+        device.pressDPadDown()
+        assertFocused("Настройки")
+        assertTrue(device.awaitNode(By.text("Каталог streams"), 3_000))
+        focus("Категории")
+        SystemClock.sleep(350)
+        assertTrue(device.hasObject(By.text("Каталог streams")))
     }
 
     @Test fun refreshKeepsLiveFocusThenHandsOffToNeighbourAndBackRestoresOrigin() = withSidebar { fixture ->
@@ -317,13 +319,7 @@ class SidebarNavigationTest {
                                 needsInitialFocus = needsFocus, allowExpand = userNavigated,
                                 accountName = "Fixture", following = fixture.following.value,
                                 onFocusOwnership = { railOwnsFocus = it },
-                                onPreview = { section ->
-                                    if (userNavigated && route != section) {
-                                        if (origin == null) origin = route
-                                        preview = null
-                                        route = section
-                                    }
-                                },
+                                onChannelFocusChanged = { if (it == null) preview = null },
                                 onSelect = { section ->
                                     userNavigated = false
                                     origin = null

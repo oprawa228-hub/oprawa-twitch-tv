@@ -53,7 +53,7 @@ class ChannelListsTest {
             }
             key(tab) {
                 var selected by remember { mutableStateOf<String?>(null) }
-                CatalogScreen("Каналы", channels=visible, selectedKey=selected, busy=false, error=null,
+                CatalogScreen("Каналы", channels=visible, selectedKey={ selected }, busy=false, error=null,
                     onFocused={selected=it}, onCategory={}, onVideo={}, onChannel={}, onRetry={},
                     previewEnabled=false, channelHeader={
                         ChannelTabs(tab,true,rows.size,live.size,1,visible.isEmpty(),{tab=it},{})
@@ -86,7 +86,7 @@ class ChannelListsTest {
         withScreen({
             var error by remember { mutableStateOf<String?>("Нет данных") }
             var selected by remember { mutableStateOf<String?>("channel:3") }
-            CatalogScreen("Каналы",channels=channels.take(3),busy=false,error=error,selectedKey=selected,
+            CatalogScreen("Каналы",channels=channels.take(3),busy=false,error=error,selectedKey={ selected },
                 onChannel={}, onCategory={}, onVideo={}, onFocused={selected=it}, onRetry={error=null},
                 channelHeader={ ChannelTabs(ChannelList.Favorites,false,0,0,3,false,{},{}) })
         }) {
@@ -103,7 +103,7 @@ class ChannelListsTest {
         val toggled = mutableListOf<String>()
         withScreen({
             var ids by remember { mutableStateOf(emptySet<String>()) }
-            CatalogScreen("Главная",home=true,channels=channels,selectedKey=null,busy=false,error=null,
+            CatalogScreen("Главная",home=true,channels=channels,selectedKey={ null },busy=false,error=null,
                 onFocused={},onChannel={},onCategory={},onVideo={},onRetry={},previewEnabled=false,
                 onHomeFollowing={opened.incrementAndGet()},favoriteIds=ids,onFavorite={ch ->
                     toggled += ch.id
@@ -139,7 +139,7 @@ class ChannelListsTest {
         val searches = AtomicInteger()
         val signIns = AtomicInteger()
         withScreen({
-            CatalogScreen("Каналы", channels=emptyList(), selectedKey=null, busy=false, error=null,
+            CatalogScreen("Каналы", channels=emptyList(), selectedKey={ null }, busy=false, error=null,
                 onFocused={}, onCategory={}, onVideo={}, onChannel={}, onRetry={}, previewEnabled=false,
                 channelHeader={ ChannelTabs(ChannelList.Favorites,false,0,0,0,false,{},{signIns.incrementAndGet()}) },
                 emptyContent={ EmptyFavorites(true) { searches.incrementAndGet() } })

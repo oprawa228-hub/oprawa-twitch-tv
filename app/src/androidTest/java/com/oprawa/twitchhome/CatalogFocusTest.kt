@@ -64,7 +64,7 @@ class CatalogFocusTest {
                 activity.setContent {
                     TwitchTheme {
                         CatalogScreen(title = "Home", home = true, channels = channels,
-                            videos = videos.value, selectedKey = selected.value, busy = false, error = null,
+                            videos = videos.value, selectedKey = { selected.value }, busy = false, error = null,
                             onFocused = { selected.value = it }, onChannel = {}, onCategory = {}, onVideo = {}, onRetry = {})
                     }
                 }
@@ -107,7 +107,7 @@ class CatalogFocusTest {
                             TvAction("Fixture video", { watching = false })
                         } else state.SaveableStateProvider("home") {
                             CatalogScreen(title = "Home", home = true, channels = channels,
-                                videos = videos.value, selectedKey = selected.value, busy = false, error = null,
+                                videos = videos.value, selectedKey = { selected.value }, busy = false, error = null,
                                 onFocused = { selected.value = it }, onChannel = {}, onCategory = {},
                                 onVideo = { watching = true }, onRetry = {})
                         }
@@ -253,7 +253,7 @@ class CatalogFocusTest {
                         } else saved.SaveableStateProvider("streams") {
                             CatalogScreen(title = "Focus fixture", channels = pages.items,
                                 busy = pages.loading || !pages.initialized, error = pages.error,
-                                hasMore = pages.hasMore, revision = pages.revision, selectedKey = selected,
+                                hasMore = pages.hasMore, revision = pages.revision, selectedKey = { selected },
                                 onLoadMore = { scope.launch { pager.loadNext() } },
                                 onFocused = { selected = it }, onChannel = { opened = it },
                                 onCategory = {}, onVideo = {}, onRetry = {})
@@ -345,7 +345,7 @@ class CatalogFocusTest {
                                             it.copy(id = "preview-${it.id}", name = "Preview ${it.login}")
                                         },
                                         busy = page.busy, error = page.error, revision = page.revision,
-                                        selectedKey = if (route == initialRoute) fixture.selected.value else null,
+                                        selectedKey = { if (route == initialRoute) fixture.selected.value else null },
                                         onFocused = { if (route == initialRoute) fixture.selected.value = it },
                                         allowFocusRestore = !railOwnsFocus || !userNavigated,
                                         onChannel = {}, onCategory = {}, onVideo = {}, onRetry = {})

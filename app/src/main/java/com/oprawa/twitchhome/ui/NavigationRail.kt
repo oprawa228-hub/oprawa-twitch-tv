@@ -27,15 +27,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -77,9 +81,34 @@ internal fun CatalogNavigationLayout(
 ) {
     var layoutHasFocus by remember { mutableStateOf(false) }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    Row(modifier.fillMaxSize().onFocusChanged { layoutHasFocus = it.hasFocus }.focusGroup()) {
-        rail(waitingForContent && windowFocused && !layoutHasFocus)
-        Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+    // Keep the catalog measured at its browsing size. Reflowing text, rebuilding
+    // the lazy grid and resizing every poster on each animation tick is costly.
+    // Fit its existing layer to the space left by the menu, preserving aspect ratio.
+    Layout(
+        modifier = modifier.fillMaxSize().onFocusChanged { layoutHasFocus = it.hasFocus }.focusGroup(),
+        content = {
+            Box { rail(waitingForContent && windowFocused && !layoutHasFocus) }
+            Box { content() }
+        },
+    ) { children, bounds ->
+        val panel = children[0].measure(bounds.copy(minWidth = 0))
+        val pageWidth = (bounds.maxWidth - compactRailWidth.roundToPx()).coerceAtLeast(1)
+        val page = children[1].measure(Constraints.fixed(pageWidth, bounds.maxHeight))
+        val ratio = (bounds.maxWidth - panel.width).toFloat() / pageWidth
+        layout(bounds.maxWidth, bounds.maxHeight) {
+            panel.placeRelative(0, 0)
+            // While browsing there is no transform and no extra layer over the grid.
+            if (ratio == 1f) {
+                page.placeRelative(panel.width, 0)
+            } else {
+                val pivot = if (layoutDirection == LayoutDirection.Ltr) 0f else 1f
+                page.placeRelativeWithLayer(panel.width, 0) {
+                    transformOrigin = TransformOrigin(pivot, .5f)
+                    scaleX = ratio
+                    scaleY = ratio
+                }
+            }
+        }
     }
 }
 

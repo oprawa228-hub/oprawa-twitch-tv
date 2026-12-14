@@ -3,7 +3,6 @@ package com.oprawa.twitchhome.ui
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.ViewConfiguration
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -35,10 +34,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -94,7 +97,7 @@ fun CatalogScreen(
     videos: List<Video> = emptyList(),
     busy: Boolean,
     error: String?,
-    selectedKey: String?,
+    selectedKey: () -> String?,
     onChannel: (Channel) -> Unit,
     onCategory: (Category) -> Unit,
     onVideo: (Video) -> Unit,
@@ -248,7 +251,8 @@ fun CatalogScreen(
     var restored by remember(revision) { mutableStateOf(false) }
     var focusedEntryKey by remember { mutableStateOf<String?>(null) }
     val channelsByKey = remember(channels) { channels.associateBy { "channel:${it.id}" } }
-    val focusedChannel = focusedEntryKey?.let { channelsByKey[it] }
+    val focusedChannel = if (channelsByKey.isEmpty() || !previewEnabled) null
+        else focusedEntryKey?.let { channelsByKey[it] }
     var latest by remember(focusedChannel?.id, focusedChannel?.live, previewEnabled) { mutableStateOf<Video?>(null) }
     LaunchedEffect(focusedChannel?.id, focusedChannel?.live, loadLatestVideo != null, previewEnabled) {
         val login = focusedChannel?.takeUnless { it.live }?.login ?: return@LaunchedEffect
@@ -258,12 +262,20 @@ fun CatalogScreen(
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (_: Exception) { null }
     }
-    val preview = rememberCatalogVideoPreview(focusedChannel, previewEnabled,
-        state.isScrollInProgress, resolvePreview, previewSoundEnabled)
+    // Poster and recording grids should never observe preview scroll events.
+    val preview = if (previewEnabled && resolvePreview != null && channelsByKey.isNotEmpty())
+        rememberCatalogVideoPreview(focusedChannel, true, state.isScrollInProgress, resolvePreview, previewSoundEnabled)
+    else null
 
-    LaunchedEffect(selectedKey, entries.size, hasMore, busy, error) {
-        if (hasMore && !busy && error == null && entries.isNotEmpty() &&
-            keys.indexOf(selectedKey) >= (entries.size - 6).coerceAtLeast(0)) onLoadMore()
+    // Observe the last six keys only while the pager can actually load another page.
+    // Focus changes elsewhere no longer have to recompose the grid or its host.
+    val selection by rememberUpdatedState(selectedKey)
+    val loadNext by rememberUpdatedState(onLoadMore)
+    LaunchedEffect(keys, hasMore, busy, error) {
+        if (hasMore && !busy && error == null && keys.isNotEmpty()) {
+            val tail = keys.takeLast(6)
+            snapshotFlow { selection() }.collect { if (it in tail) loadNext() }
+        }
     }
 
     var previousKeys by remember { mutableStateOf(keys) }
@@ -279,7 +291,7 @@ fun CatalogScreen(
         val restoreAfterRetry = !retryVisible && retryFocused
         if (restoreAfterRetry) retryFocused = false
         if (entries.isNotEmpty() && (!restored || restoreAfterRetry || changedChannelGrid)) {
-            val index = keys.indexOf(previousChannel ?: selectedKey).takeIf { it >= 0 }
+            val index = keys.indexOf(previousChannel ?: selection()).takeIf { it >= 0 }
                 ?: if (changedChannelGrid) priorIndex.coerceAtMost(keys.lastIndex) else 0
             withFrameNanos { }
             if (state.layoutInfo.visibleItemsInfo.none { it.key == keys[index] }) state.scrollToItem(if (showSections) index + entries[index].kind.ordinal + 1 else index)
@@ -297,7 +309,7 @@ fun CatalogScreen(
     LaunchedEffect(allowFocusRestore) {
         if (searchQuery == null && allowFocusRestore && restored && keys.isNotEmpty()) {
             withFrameNanos { }
-            val index = keys.indexOf(selectedKey).coerceAtLeast(0)
+            val index = keys.indexOf(selection()).coerceAtLeast(0)
             requesters[keys[index]]?.requestFocus()
         }
     }
@@ -472,8 +484,17 @@ private fun CatalogCard(entry: CatalogEntry, imageHeight: Dp, requester: FocusRe
             if (entry.details != null) onLongClick(if (entry.kind == CatalogKind.Video) "Действия с записью" else "Открыть канал") { entry.details.invoke(); true }
         }
         .focusable()
-        .background(if (focused) TvColors.Raised else TvColors.Background, shape)
-        .border(2.dp, if (focused) TvColors.Focus else TvColors.Background, shape)
+        // Read focus in the draw phase. Text and AsyncImage don't need recomposing.
+        .drawBehind {
+            if (focused) {
+                val radius = shape.topStart.toPx(size, this)
+                val border = 2.dp.toPx()
+                drawRoundRect(TvColors.Focus, cornerRadius = CornerRadius(radius))
+                inset(border) {
+                    drawRoundRect(TvColors.Raised, cornerRadius = CornerRadius((radius - border).coerceAtLeast(0f)))
+                }
+            }
+        }
         .padding(3.dp)) {
         Box(Modifier.fillMaxWidth().height(imageHeight).clip(RoundedCornerShape(9.dp))
             .background(TvColors.Surface)) {

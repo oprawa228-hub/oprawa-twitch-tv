@@ -92,7 +92,9 @@ private class PreviewPlayer(val player: ExoPlayer) {
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private class CatalogPreviewResources {
-    val http = OkHttpClient()
+    // A quick pass through a grid never needs a network stack or a cleanup thread.
+    private val client = lazy(LazyThreadSafetyMode.NONE) { OkHttpClient() }
+    val http get() = client.value
     private var current: PreviewPlayer? = null
     private var closed = false
 
@@ -112,6 +114,7 @@ private class CatalogPreviewResources {
         // Release the decoder/loading task before retiring its private network client.
         // This also works if Compose disposes before the cancelled coroutine's finally block.
         release(current)
+        if (!client.isInitialized()) return
         // TLS socket close can write close_notify: cancel/evict must never run on Main.
         // Queue cleanup on this client's executor before retiring that executor itself.
         val closingClient = http

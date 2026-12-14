@@ -69,8 +69,8 @@ private object HomeScrollSpec : BringIntoViewSpec {
 
 // Keep every focus target attached. Only the first shelf fits below the hero, so
 // prefetch the next row on D-pad focus and cover arbitrary offsets on manual scroll.
-internal fun needsHomeArtwork(index: Int, focusedRow: Int, scrolled: Boolean): Boolean =
-    scrolled || index == 0 || index <= focusedRow + 1
+internal fun needsHomeArtwork(index: Int, focusedRow: Int, visible: Boolean): Boolean =
+    visible || index <= focusedRow + 1
 
 /** Only the visible cards are composed, full lists belong to the separate catalog routes. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -78,7 +78,7 @@ internal fun needsHomeArtwork(index: Int, focusedRow: Int, scrolled: Boolean): B
 internal fun HomeScreen(
     channels: List<Channel>, categories: List<Category>, videos: List<Video>, following: List<Channel>,
     historyKeys: Set<String>, playbackPositions: Map<String, Long>,
-    selectedKey: String?, revision: Long, allowFocusRestore: Boolean,
+    selectedKey: () -> String?, revision: Long, allowFocusRestore: Boolean,
     clockEnabled: Boolean, clockSettings: AppSettings,
     motion: Boolean, previewEnabled: Boolean, previewSoundEnabled: Boolean,
     resolvePreview: (suspend (Channel) -> String)?, onFocused: (String) -> Unit,
@@ -132,22 +132,25 @@ internal fun HomeScreen(
         }
         Triple(cards(started), cards(fresh), cards(saved, "later:"))
     }
-    val shelves = listOf(
+    val shelves = remember(slots, posters, liveItems, games, continueCards, bookmarks, records,
+        onBrowse, onCategories, onContinue, onLater, onRecords) { listOf(
         Shelf("streams", "Сейчас в эфире", slots, liveItems, onBrowse),
         Shelf("games", "Популярные категории", posters, games, onCategories),
         Shelf("continue", "Продолжить просмотр", slots, continueCards, onContinue),
         Shelf("later", "Смотреть позже", slots, bookmarks, onLater),
         Shelf("vod", "Записи", slots, records, onRecords),
-    ).filter { it.items.isNotEmpty() }
+    ).filter { it.items.isNotEmpty() } }
 
     // Explicit destinations avoid accidental jumps into the floating "Все" actions above each row.
-    val buttons = buildList {
-        add("play"); add("details")
-        if (onFollowing != null) add("following")
-        if (heroes.size > 1) { add("prev"); add("next") }
+    val rows = remember(onFollowing != null, heroes.size, shelves) {
+        val buttons = buildList {
+            add("play"); add("details")
+            if (onFollowing != null) add("following")
+            if (heroes.size > 1) { add("prev"); add("next") }
+        }
+        listOf(buttons) + shelves.map { row -> row.items.map { it.key } + "all:${row.key}" }
     }
-    val rows = listOf(buttons) + shelves.map { row -> row.items.map { it.key } + "all:${row.key}" }
-    val keys = rows.flatten()
+    val keys = remember(rows) { rows.flatten() }
     val cache = remember { mutableMapOf<String, FocusRequester>() }
     val targets = remember(keys) {
         cache.keys.retainAll(keys.toSet())
@@ -155,7 +158,8 @@ internal fun HomeScreen(
     }
     val latestTargets by rememberUpdatedState(targets)
     val selected by rememberUpdatedState(selectedKey)
-    var focused by remember { mutableStateOf<String?>(null) }
+    val focusState = remember { mutableStateOf<String?>(null) }
+    var focused by focusState
     // The feature feed and the archive refresh independently. Save a stable shelf
     // and column across the player, even if the original item disappears.
     var lastShelf by rememberSaveable { mutableStateOf("") }
@@ -168,15 +172,19 @@ internal fun HomeScreen(
         }
     }
     val scrollAnchors = remember { mutableMapOf<String, Int>() }
-    val focusedRow = shelves.indexOfFirst { row -> row.items.any { it.key == focused } || focused == "all:${row.key}" }
+    val focusedRow by remember(rows) {
+        derivedStateOf { (rows.indexOfFirst { focused in it } - 1).coerceAtLeast(-1) }
+    }
     val activeRow = shelves.getOrNull(focusedRow)?.key
-    val scrolled by remember(scroll) { derivedStateOf { scroll.value > 0 } }
-    val current = liveItems.firstOrNull { it.key == focused }?.channel
+    val hasFocus by remember { derivedStateOf { focused != null } }
+    val current by remember(liveItems, previewEnabled) {
+        derivedStateOf { if (previewEnabled) liveItems.firstOrNull { it.key == focused }?.channel else null }
+    }
     val preview = rememberCatalogVideoPreview(current, previewEnabled && allowFocusRestore,
         scroll.isScrollInProgress, resolvePreview, previewSoundEnabled)
     LaunchedEffect(allowFocusRestore, revision, rows) {
         if (!allowFocusRestore) return@LaunchedEffect
-        val target = displaced?.first ?: selected ?: "play"
+        val target = displaced?.first ?: selected() ?: "play"
         val shelf = rows.firstOrNull { it.last() == (displaced?.second ?: lastShelf) }
         // Wait only for a missing row. A replacement within the row is immediate.
         if (displaced == null && target !in latestTargets && shelf == null && (target.startsWith("category:") ||
@@ -194,24 +202,29 @@ internal fun HomeScreen(
             if (!request.requestFocus()) latestTargets.getValue("play").requestFocus()
         }
     }
-    LaunchedEffect(activeRow, focused, rows) {
-        if (focused == null) return@LaunchedEffect
-        withFrameNanos { }
+    LaunchedEffect(activeRow, hasFocus, rows) {
+        if (!hasFocus) return@LaunchedEffect
         val destination = when (activeRow) {
             null, "streams" -> 0
-            else -> scrollAnchors[activeRow] ?: return@LaunchedEffect
+            else -> scrollAnchors[activeRow] ?: run {
+                withFrameNanos { }
+                scrollAnchors[activeRow] ?: return@LaunchedEffect
+            }
         }
-        scroll.scrollTo(destination)
+        if (scroll.value != destination.coerceAtMost(scroll.maxValue)) scroll.scrollTo(destination)
     }
     val directions = remember(rows, targets) { HomeDirections(rows, targets) }
-    val actions = HomeActions(focused, directions) { key, hasFocus ->
-        if (hasFocus) {
-            focused = key
-            val line = rows.firstOrNull { key in it && it.last().startsWith("all:") }
-            lastShelf = line?.last().orEmpty()
-            lastColumn = line?.indexOf(key) ?: 0
-            onFocused(key)
-        } else if (focused == key) focused = null
+    val reportFocus by rememberUpdatedState(onFocused)
+    val actions = remember(directions) {
+        HomeActions(focusState, directions) { key, gained ->
+            if (gained) {
+                focused = key
+                val line = rows.firstOrNull { key in it && it.last().startsWith("all:") }
+                lastShelf = line?.last().orEmpty()
+                lastColumn = line?.indexOf(key) ?: 0
+                reportFocus(key)
+            } else if (focused == key) focused = null
+        }
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(TvColors.Background)) {
         val edge = maxHeight * .0556f
@@ -222,7 +235,7 @@ internal fun HomeScreen(
         Column(Modifier.fillMaxSize().verticalScroll(scroll).focusProperties {
             onEnter = {
                 if (requestedFocusDirection == FocusDirection.Right) {
-                    (targets[selectedKey] ?: targets.getValue("play")).requestFocus()
+                    (targets[selected()] ?: targets.getValue("play")).requestFocus()
                 }
             }
         }.focusGroup()) {
@@ -234,13 +247,21 @@ internal fun HomeScreen(
             shelves.forEachIndexed { index, shelf ->
                 key(shelf.key) {
                     var requested by remember { mutableStateOf(false) }
-                    val artwork = requested || needsHomeArtwork(index, focusedRow, scrolled)
+                    // A non-zero scroll offset does not mean every lower shelf is visible.
+                    // Also cover touch/wheel scrolling without a focused card.
+                    var top by remember { mutableIntStateOf(Int.MAX_VALUE) }
+                    val visible by remember(scroll) {
+                        derivedStateOf { scroll.value > 0 && top < scroll.value + scroll.viewportSize }
+                    }
+                    val artwork = requested || needsHomeArtwork(index, focusedRow, visible)
                     // Retain already requested artwork on Back and when the rail takes focus.
                     if (artwork && !requested) SideEffect { requested = true }
                     if (index > 0) Spacer(Modifier.height(24.dp))
                     // The initial viewport ends after the first row even if the expanding rail narrows its cards.
                     Column(Modifier.fillMaxWidth().heightIn(min = if (index == 0) firstShelfHeight else 0.dp).onPlaced {
-                        scrollAnchors[shelf.key] = (it.positionInParent().y - edgePx).roundToInt().coerceAtLeast(0)
+                        val y = it.positionInParent().y.roundToInt()
+                        top = y
+                        scrollAnchors[shelf.key] = (y - edgePx).coerceAtLeast(0)
                     }.padding(horizontal = edge)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(shelf.title, Modifier.weight(1f), color = TvColors.Text, fontSize = 22.sp,
@@ -302,10 +323,15 @@ internal class HomeDirections(
 }
 
 internal class HomeActions(
-    val selected: String?,
+    private val selected: State<String?>,
     val directions: HomeDirections,
     val onFocus: (String, Boolean) -> Unit,
-)
+) {
+    // Each button observes its own flag, not every selection elsewhere in the tree.
+    @Composable
+    fun isFocused(id: String): Boolean =
+        remember(selected, id) { derivedStateOf { selected.value == id } }.value
+}
 
 @Composable
 internal fun Modifier.homeTarget(
@@ -361,7 +387,6 @@ private fun HomeCard(
     item: ShelfItem, modifier: Modifier, actions: HomeActions, poster: Boolean,
     preview: CatalogPreview?, motion: Boolean, artwork: Boolean,
 ) {
-    val focused = item.key == actions.selected
     val avatar = if (artwork) item.avatar else ""
     val description = listOf(item.title, item.subtitle, item.badge).filter { it.isNotBlank() }.joinToString(", ")
     Column(modifier.homeTarget(actions, item.key, description, item.details, item.open)) {
@@ -388,7 +413,7 @@ private fun HomeCard(
                     }
                 }
             }
-            if (focused) Box(Modifier.matchParentSize().border(3.dp, TvColors.Focus, RoundedCornerShape(10.dp)))
+            HomeCardFocus(actions, item.key)
         }
         Spacer(Modifier.height(9.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -403,6 +428,11 @@ private fun HomeCard(
             }
         }
     }
+}
+
+@Composable
+private fun BoxScope.HomeCardFocus(actions: HomeActions, id: String) {
+    if (actions.isFocused(id)) Box(Modifier.matchParentSize().border(3.dp, TvColors.Focus, RoundedCornerShape(10.dp)))
 }
 
 @Composable

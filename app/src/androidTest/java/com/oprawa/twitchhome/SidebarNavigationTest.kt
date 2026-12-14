@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -146,8 +147,10 @@ class SidebarNavigationTest {
         assertFocused("Body card 6,", prefix = true)
     }
 
-    @Test fun expandingMenuMakesRoomAndClosingRestoresCatalog() = withSidebar { _ ->
+    @Test fun expandingMenuMakesRoomAndClosingRestoresCatalog() = withSidebar { fixture ->
         val (before, compactRail) = awaitMenuLayout()
+        val initialSizes = fixture.catalogSizeChanges.get()
+        assertTrue(initialSizes > 0)
         assertTrue("The first card is underneath the compact menu", before.left > compactRail.right)
         device.pressDPadLeft()
         assertFocused("Рекомендации")
@@ -161,6 +164,7 @@ class SidebarNavigationTest {
         assertTrue(device.awaitNode(By.text("Поиск"), 3_000, present = false))
         val (after, _) = awaitMenuLayout { it == compactRail }
         assertEquals(before, after)
+        assertEquals("Rail animation must reuse the catalog layout", initialSizes, fixture.catalogSizeChanges.get())
     }
 
     @Test fun leavingALiveShortcutRestoresContentWithoutSelectingSettings() = withSidebar { _ ->
@@ -336,7 +340,7 @@ class SidebarNavigationTest {
                                 onChannelSelect = { fixture.shortActions.incrementAndGet(); action = "Открыт эфир ${it.id}" },
                                 onChannelDetails = { fixture.longActions.incrementAndGet(); action = "Открыт канал ${it.id}" })
                         }) {
-                            Column(Modifier.fillMaxSize()) {
+                            Column(Modifier.fillMaxSize().onSizeChanged { fixture.catalogSizeChanges.incrementAndGet() }) {
                                 if (action.isNotBlank()) Text(action)
                                 val channel = preview
                                 if (channel != null) Text("Предпросмотр ${channel.name}")
@@ -353,7 +357,7 @@ class SidebarNavigationTest {
                                         onHomeFollowing = { route = "following" },
                                         onHomeContinue = { route = "continue" },
                                         onHomeRecords = { route = "recordings" },
-                                        busy = false, error = null, selectedKey = selections[route],
+                                        busy = false, error = null, selectedKey = { selections[route] },
                                         onFocused = { selections[route] = it }, revision = generation,
                                         allowFocusRestore = !railOwnsFocus || !userNavigated,
                                         onChannel = { fixture.shortActions.incrementAndGet(); fixture.played.value = it.id },
@@ -438,6 +442,7 @@ class SidebarNavigationTest {
     }
 
     private inner class Fixture {
+        val catalogSizeChanges = AtomicInteger()
         val shortActions = AtomicInteger()
         val longActions = AtomicInteger()
         val played = mutableStateOf("")

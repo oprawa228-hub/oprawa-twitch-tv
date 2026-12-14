@@ -13,12 +13,14 @@ class HelixCatalogRepository(
     snapshotTimeMillis: Long = System.currentTimeMillis(),
 ) {
     // Keep both ends stable while paging. Create a new repository to refresh the time window.
-    private val clipsWindow = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).run {
-        timeZone = TimeZone.getTimeZone("UTC")
-        mapOf(
-            "started_at" to format(Date(snapshotTimeMillis - 7L * 24 * 60 * 60 * 1000)),
-            "ended_at" to format(Date(snapshotTimeMillis)),
-        )
+    private val clipsWindow by lazy {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).run {
+            timeZone = TimeZone.getTimeZone("UTC")
+            mapOf(
+                "started_at" to format(Date(snapshotTimeMillis - 7L * 24 * 60 * 60 * 1000)),
+                "ended_at" to format(Date(snapshotTimeMillis)),
+            )
+        }
     }
 
     suspend fun streamsPage(categoryId: String? = null, after: String? = null): CatalogPage<Channel> {

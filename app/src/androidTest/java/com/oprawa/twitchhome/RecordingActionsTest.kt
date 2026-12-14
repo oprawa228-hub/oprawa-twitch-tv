@@ -33,7 +33,7 @@ class RecordingActionsTest {
                         key(tab) {
                             CatalogScreen("Записи", channels=emptyList(),
                                 videos=if (tab == RecordingList.Later) bookmarks else listOf(sample),
-                                busy=false, error=null, selectedKey=null, onChannel={}, onCategory={},
+                                busy=false, error=null, selectedKey={ null }, onChannel={}, onCategory={},
                                 onVideo={ action.set("play") }, onVideoOptions={ show=true },
                                 onRetry={}, onFocused={}, savedVideos=bookmarks,
                                 playbackPositions=mapOf("205" to 42000L),

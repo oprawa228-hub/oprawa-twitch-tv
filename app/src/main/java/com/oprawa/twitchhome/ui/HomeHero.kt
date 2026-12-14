@@ -64,6 +64,7 @@ internal fun HomeHero(
     val dark = TvColors.Background
     val scale = LocalDensity.current.fontScale
     val compact = height < 290.dp || scale > 1.15f
+    val followingFocused = actions.isFocused("following")
     BoxWithConstraints(Modifier.fillMaxWidth().height(height).background(dark)) {
         val narrow = maxWidth < 800.dp
         val bodyWidth = maxWidth * (if (narrow) .59f else .53f)
@@ -150,7 +151,7 @@ internal fun HomeHero(
                 height = buttonHeight, onClick = details)
             if (onFollowing != null) HomeAction(actions, "following",
                 if (toggleFavorite == null) "Мои каналы" else "Избранное",
-                if (!compact && !narrow && toggleFavorite != null && actions.selected == "following") "Избранное" else "",
+                if (!compact && !narrow && toggleFavorite != null && followingFocused) "Избранное" else "",
                 HomeIcon.Heart, height = buttonHeight, lit = favorite, onClick = onFollowing, onLongClick = toggleFavorite)
             Spacer(Modifier.weight(1f))
             if (count > 1) {
@@ -167,7 +168,7 @@ internal fun HomeHero(
                     short = true, onClick = { select(1) })
             }
         }
-        if (actions.selected == "following" && !compact && toggleFavorite != null) {
+        if (followingFocused && !compact && toggleFavorite != null) {
             val hint = if (favorite) "Удерживайте OK, чтобы убрать канал из избранного"
                 else "Удерживайте OK, чтобы добавить канал в избранное"
             Text(hint, Modifier.align(Alignment.BottomStart).padding(start=edge, bottom=9.dp),
@@ -204,7 +205,7 @@ internal fun HomeAction(
     height: Dp = 41.dp, short: Boolean = false, lit: Boolean = false,
     onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
-    val focused = actions.selected == id
+    val focused = actions.isFocused(id)
     val more = id.startsWith("all:")
     val size = if (short) 30.dp else height
     val color = when {

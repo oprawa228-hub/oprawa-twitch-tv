@@ -628,7 +628,9 @@ private fun TwitchApp() {
                         if (voiceUnavailable) Text("Голосовой ввод недоступен на этом устройстве. Введите запрос с клавиатуры.",
                             Modifier.padding(horizontal = 24.dp), color = TvColors.Muted, fontSize = 14.sp)
                     }
-                    val selected = selections[route.key]
+                    // Only the channel header needs to observe the current selection.
+                    // A D-pad step inside a shelf must not invalidate the entire page.
+                    val selected = if (route.kind == "channel") selections[route.key] else null
                     val headerSelected = route.kind == "channel" && (selected == null ||
                         selected == clipsButtonKey || selected == liveButtonKey || selected == favoriteButtonKey)
                     channel?.let { ch ->
@@ -686,7 +688,8 @@ private fun TwitchApp() {
                             onHomeContinue={navigate(recordingRoute(RecordingList.Continue))},
                             onHomeLater={navigate(recordingRoute(RecordingList.Later))},
                             savedVideos=saved,
-                            historyKeys=recent.mapTo(hashSetOf()) { it.id },playbackPositions=playbackPositions,
+                            historyKeys=remember(recent) { recent.mapTo(hashSetOf()) { it.id } },
+                            playbackPositions=playbackPositions,
                             recordingHeader=if (recordingList == null) null else ({
                                 RecordingTabs(recordingList, recent.size, saved.size,
                                     focusActive=videos.isEmpty() && page.initialized && !page.loading &&
@@ -722,10 +725,17 @@ private fun TwitchApp() {
                                 else -> "Здесь пока ничего нет"
                                 }
                             },
-                            channels=if(route.kind=="home") homeStreams(displayFollows,channels) else channels,
+                            channels=if(route.kind=="home") remember(displayFollows, channels) {
+                                homeStreams(displayFollows, channels)
+                            } else channels,
                             categories=if(route.kind=="home")homeGames else categories,
-                            videos=if(route.kind=="home") (recent + homeArchive).distinctBy { it.id } else videos,
-                            videoOwners=if (videos.isEmpty()) emptyList() else listOfNotNull(channel) + displayFollows + homeChannels,
+                            videos=if(route.kind=="home") remember(recent, homeArchive) {
+                                (recent + homeArchive).distinctBy { it.id }
+                            } else videos,
+                            videoOwners=if (videos.isEmpty() || route.kind=="home") emptyList() else
+                                remember(channel, displayFollows, homeChannels) {
+                                    listOfNotNull(channel) + displayFollows + homeChannels
+                                },
                             busy=if(inFavorites) false else if(isFollowing || awaitingFollows) followingState.loading || !followingState.initialized && followingState.error==null else page.loading || !page.initialized,
                             error=when {
                                 inFavorites -> if (status.error != null && unknownFavorites.isNotEmpty())
@@ -733,7 +743,7 @@ private fun TwitchApp() {
                                 isFollowing || awaitingFollows -> followingState.error
                                 else -> page.error
                             },
-                            selectedKey=selections[route.key],onChannel={openChannel(it)},
+                            selectedKey={ selections[route.key] },onChannel={openChannel(it)},
                             onCategory={navigate(Route("category",it.id,it.name,it.imageUrl))},
                             onVideo={openVideo(it)},onVideoOptions={menuVideo=it},
                             onRetry={ if(inFavorites) statusRequest++ else if(isFollowing || awaitingFollows) refreshFollowing() else { if (!page.hasMore) pager.reset(); loadMore() } },

@@ -9,6 +9,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import com.oprawa.twitchhome.LocalUhdCatalog
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -64,6 +66,8 @@ internal fun HomeAvatar(name: String, image: String, modifier: Modifier) {
     }
 }
 
+internal fun arrivalShade(progress: Float) = .22f * (1f - progress.coerceIn(0f, 1f))
+
 /** Fade the incoming pane only. Two live panes would compete for audio and D-pad focus. */
 @Composable
 internal fun Modifier.catalogArrival(route: String, enabled: Boolean): Modifier {
@@ -79,6 +83,18 @@ internal fun Modifier.catalogArrival(route: String, enabled: Boolean): Modifier 
         } else {
             previous = route
             entrance.snapTo(1f)
+        }
+    }
+    if (LocalUhdCatalog.current) {
+        // This pane sits on the solid root background. Blending that colour over
+        // the pane gives the same fade without a page-sized alpha texture.
+        return drawWithContent {
+            drawContent()
+            val shade = arrivalShade(entrance.value)
+            if (shade > 0f) drawRect(TvColors.Background, alpha = shade)
+        }.graphicsLayer {
+            translationX = 7.dp.toPx() * (1f - entrance.value)
+            clip = entrance.value < 1f
         }
     }
     return graphicsLayer {

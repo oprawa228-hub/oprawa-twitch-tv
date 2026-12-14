@@ -17,6 +17,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 
+internal val LocalUhdCatalog = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 private const val WIDTH = 3840
 private const val HEIGHT = 2160
 
@@ -31,7 +33,9 @@ internal fun ComponentActivity.setCatalogContent(content: @Composable (UhdCatalo
     val mode = windowManager.defaultDisplay.mode
     val supported = supportsUhdCatalog(Build.DEVICE, metrics.densityDpi, metrics.widthPixels, metrics.heightPixels,
         mode.physicalWidth, mode.physicalHeight)
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !supported) {
+    val simulate = BuildConfig.DEBUG && Build.HARDWARE == "ranchu" &&
+        intent.getBooleanExtra("simulateUhdCatalog", false)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || (!supported && !simulate)) {
         setContent { content(null) }
         return
     }
@@ -57,6 +61,18 @@ internal class UhdCatalog(activity: ComponentActivity) : FrameLayout(activity), 
     private var disabled by mutableStateOf(false)
     private var active = false
     private var ready = false
+    private val redraw = UhdRedraw(
+        later = { action, delay -> postDelayed(action, delay) },
+        remove = { removeCallbacks(it) },
+        request = {
+            if (canRender()) {
+                // Refresh both the Compose render node and this parent's drawChild pass.
+                compose.getChildAt(0)?.invalidate()
+                compose.invalidate()
+                invalidate()
+            }
+        }
+    )
 
     init {
         addView(output)
@@ -73,6 +89,7 @@ internal class UhdCatalog(activity: ComponentActivity) : FrameLayout(activity), 
     private fun useSurface(enabled: Boolean) {
         if (active == enabled) return
         active = enabled
+        if (!enabled) stopRedraws()
         output.visibility = if (enabled) VISIBLE else GONE
         // Map the view back to window coordinates for input, accessibility and fallback.
         compose.pivotX = 0f
@@ -103,24 +120,68 @@ internal class UhdCatalog(activity: ComponentActivity) : FrameLayout(activity), 
         compose.layout(0, 0, WIDTH, HEIGHT)
     }
 
+    // A scroll dirties many Compose nodes before one traversal. A single explicit
+    // invalidation is enough to re-record this parent for that frame.
+    private var parentDirty = false
+    override fun dispatchDraw(canvas: Canvas) {
+        parentDirty = false
+        super.dispatchDraw(canvas)
+    }
+
     override fun onDescendantInvalidated(child: View, target: View) {
-        super.onDescendantInvalidated(child, target)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) super.onDescendantInvalidated(child, target)
         // The parent display list does not contain Compose while drawing to the second
         // surface. Request one new frame only when that tree actually changes.
-        if (active && child === compose) invalidate()
+        if (active && child === compose && !parentDirty) {
+            parentDirty = true
+            invalidate()
+        }
+    }
+
+    private fun canRender() = active && ready && !disabled && isAttachedToWindow &&
+        windowVisibility == VISIBLE && isShown && output.visibility == VISIBLE &&
+        output.holder.surface.isValid
+
+    private fun stopRedraws() {
+        redraw.stop()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && canRender()) redraw.start() else redraw.cancelRetries()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) super.onVisibilityAggregated(isVisible)
+        if (!active) return
+        if (!isVisible) stopRedraws() else if (canRender()) redraw.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopRedraws()
+        super.onDetachedFromWindow()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) { ready = false }
-    override fun surfaceDestroyed(holder: SurfaceHolder) { ready = false }
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        ready = false
+        stopRedraws()
+    }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (width != WIDTH || height != HEIGHT) return fallback()
         ready = true
-        invalidate()
+        if (canRender()) redraw.start()
     }
-    override fun surfaceRedrawNeeded(holder: SurfaceHolder) { invalidate() }
+    override fun surfaceRedrawNeeded(holder: SurfaceHolder) {
+        if (canRender()) redraw.start() else invalidate()
+    }
+    override fun surfaceRedrawNeededAsync(holder: SurfaceHolder, drawingFinished: Runnable) {
+        if (canRender()) redraw.start(drawingFinished) else drawingFinished.run()
+    }
 
     private fun fallback() {
         ready = false
+        stopRedraws()
         if (!disabled) {
             disabled = true
             post { useSurface(false) }
@@ -128,21 +189,26 @@ internal class UhdCatalog(activity: ComponentActivity) : FrameLayout(activity), 
     }
 
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && child === compose && active && ready && output.holder.surface.isValid) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && child === compose &&
+            child.width == WIDTH && child.height == HEIGHT && canRender()) {
             try {
                 val holder = output.holder
                 val frame = holder.lockHardwareCanvas()
-                try {
+                val more = try {
                     if (frame.width == WIDTH && frame.height == HEIGHT) {
                         frame.drawColor(Color.BLACK)
                         // Cancel the input transform before recording the child. No FHD bitmap.
                         frame.scale(2f, 2f)
-                        return super.drawChild(frame, child, drawingTime)
-                    }
-                    fallback()
+                        super.drawChild(frame, child, drawingTime)
+                    } else null
                 } finally {
                     holder.unlockCanvasAndPost(frame)
                 }
+                if (more != null) {
+                    redraw.posted()
+                    return more
+                }
+                fallback()
             } catch (problem: RuntimeException) {
                 Log.w("UhdCatalog", "Using the standard window", problem)
                 fallback()
@@ -151,5 +217,44 @@ internal class UhdCatalog(activity: ComponentActivity) : FrameLayout(activity), 
             }
         }
         return super.drawChild(canvas, child, drawingTime)
+    }
+}
+
+/** One immediate draw and three bounded retries per visibility transition, never an animation loop. */
+internal class UhdRedraw(
+    private val later: (Runnable, Long) -> Unit,
+    private val remove: (Runnable) -> Unit,
+    private val request: () -> Unit
+) {
+    private val retry = Runnable { request() }
+    private val awaiting = ArrayList<Runnable>()
+    // A hidden or stalled window must not hold Android's surface synchronization indefinitely.
+    private val timeout = Runnable { finish() }
+
+    fun start(finished: Runnable? = null) {
+        cancelRetries()
+        if (finished != null) {
+            if (awaiting.isEmpty()) later(timeout, 1200L)
+            awaiting.add(finished)
+        }
+        request()
+        later(retry, 160L)
+        later(retry, 450L)
+        later(retry, 900L)
+    }
+
+    fun cancelRetries() = remove(retry)
+    fun posted() = finish()
+    fun stop() {
+        cancelRetries()
+        finish()
+    }
+
+    private fun finish() {
+        if (awaiting.isEmpty()) return
+        remove(timeout)
+        val callbacks = awaiting.toList()
+        awaiting.clear()
+        callbacks.forEach { it.run() }
     }
 }

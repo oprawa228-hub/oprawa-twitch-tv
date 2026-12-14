@@ -81,6 +81,7 @@ internal fun CatalogNavigationLayout(
 ) {
     var layoutHasFocus by remember { mutableStateOf(false) }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val uhd = com.oprawa.twitchhome.LocalUhdCatalog.current
     // Keep the catalog measured at its browsing size. Reflowing text, rebuilding
     // the lazy grid and resizing every poster on each animation tick is costly.
     // Fit its existing layer to the space left by the menu, preserving aspect ratio.
@@ -97,8 +98,9 @@ internal fun CatalogNavigationLayout(
         val ratio = (bounds.maxWidth - panel.width).toFloat() / pageWidth
         layout(bounds.maxWidth, bounds.maxHeight) {
             panel.placeRelative(0, 0)
-            // While browsing there is no transform and no extra layer over the grid.
-            if (ratio == 1f) {
+            // Keep the UHD page render node mounted at both ends of a reversal.
+            // Switching placement modes here rebuilds it on the first and last tick.
+            if (ratio == 1f && !uhd) {
                 page.placeRelative(panel.width, 0)
             } else {
                 val pivot = if (layoutDirection == LayoutDirection.Ltr) 0f else 1f
@@ -142,6 +144,8 @@ fun NavigationRail(
     // Derive text opacity from the same edge that moves the catalog. A quick reversal
     // never starts a second transition, changes row bounds or delays accepting input.
     val labelModifier = Modifier.revealedTextWidth(openWidth - 84.dp).graphicsLayer {
+        // The two text lines never overlap. Avoid one alpha texture per label.
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
         val progress = (width.value - compactRailWidth) / (openWidth - compactRailWidth)
         alpha = ((progress - .15f) / .70f).coerceIn(0f, 1f)
     }

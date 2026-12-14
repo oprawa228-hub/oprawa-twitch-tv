@@ -523,7 +523,8 @@ private fun TwitchApp(uhd: UhdCatalog?) {
     BackHandler(enabled=watching==null && !settingsOpen && !aboutOpen && !accountOpen) { back() }
     val density = LocalDensity.current
     val scale = uhd?.densityScale(watching == null && !accountOpen && route.kind != "search" && menuVideo == null) ?: 1f
-    CompositionLocalProvider(LocalDensity provides Density(density.density * scale, density.fontScale)) {
+    CompositionLocalProvider(LocalUhdCatalog provides (scale == 2f),
+        LocalDensity provides Density(density.density * scale, density.fontScale)) {
     Box(Modifier.fillMaxSize().background(TvColors.Background)) {
         val active=watching
         if(!settingsOpen && !aboutOpen && !accountOpen) {

@@ -226,7 +226,11 @@ internal fun HomeScreen(
             } else if (focused == key) focused = null
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(TvColors.Background)) {
+    // The catalog root already paints this exact solid colour. Avoid filling
+    // the whole 4K page again during every focus and panel transition.
+    val page = Modifier.fillMaxSize()
+    BoxWithConstraints(if (com.oprawa.twitchhome.LocalUhdCatalog.current) page
+        else page.background(TvColors.Background)) {
         val edge = maxHeight * .0556f
         val edgePx = with(LocalDensity.current) { edge.roundToPx() }
         val heroHeight = maxHeight * (if (largeText) .495f else .5815f)

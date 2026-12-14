@@ -10,6 +10,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import com.oprawa.twitchhome.LocalUhdCatalog
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
@@ -65,7 +68,8 @@ internal fun HomeHero(
     val scale = LocalDensity.current.fontScale
     val compact = height < 290.dp || scale > 1.15f
     val followingFocused = actions.isFocused("following")
-    BoxWithConstraints(Modifier.fillMaxWidth().height(height).background(dark)) {
+    val uhd = LocalUhdCatalog.current
+    BoxWithConstraints(Modifier.fillMaxWidth().height(height)) {
         val narrow = maxWidth < 800.dp
         val bodyWidth = maxWidth * (if (narrow) .59f else .53f)
         val singleSize = if (compact) 29 else if (narrow) 34 else 40
@@ -86,16 +90,23 @@ internal fun HomeHero(
         val clear = Color.Transparent
         val source = remember(channel.imageUrl) { channel.imageUrl.replace("640x360", "1280x720") }
         var original by remember(source) { mutableStateOf(false) }
-        if (source.isNotBlank()) {
-            AsyncImage(model = if (original) channel.imageUrl else source,
-                contentDescription = null, modifier = Modifier.width(heroWidth).fillMaxHeight().align(Alignment.TopEnd),
-                contentScale = ContentScale.Crop, onError = { original = true })
+        // Reuse the static image and gradients as a single native-resolution layer.
+        // Focus, titles, clock and slide controls never invalidate this artwork.
+        val artwork = if (uhd) Modifier.graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
+        } else Modifier
+        Box(Modifier.matchParentSize().then(artwork).background(dark)) {
+            if (source.isNotBlank()) {
+                AsyncImage(model = if (original) channel.imageUrl else source,
+                    contentDescription = null, modifier = Modifier.width(heroWidth).fillMaxHeight().align(Alignment.TopEnd),
+                    contentScale = ContentScale.Crop, onError = { original = true })
+            }
+            Box(Modifier.matchParentSize()
+                .background(Brush.horizontalGradient(0f to dark, .24f to dark, .39f to dark.copy(alpha = .8f),
+                    .60f to dark.copy(alpha = .26f), .79f to clear))
+                .background(Brush.verticalGradient(0f to Color(0x84000000), .3f to clear, .53f to clear,
+                    .83f to dark.copy(alpha = .68f), 1f to dark)))
         }
-        Box(Modifier.matchParentSize()
-            .background(Brush.horizontalGradient(0f to dark, .24f to dark, .39f to dark.copy(alpha = .8f),
-                .60f to dark.copy(alpha = .26f), .79f to clear))
-            .background(Brush.verticalGradient(0f to Color(0x84000000), .3f to clear, .53f to clear,
-                .83f to dark.copy(alpha = .68f), 1f to dark)))
         Row(Modifier.fillMaxWidth().padding(horizontal = edge).padding(top = if (compact) 14.dp else 19.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             TwitchMark(29.dp)

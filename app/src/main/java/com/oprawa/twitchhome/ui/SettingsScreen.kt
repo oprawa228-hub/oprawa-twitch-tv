@@ -475,9 +475,6 @@ private fun AccountSettingsPreview(name:String?, avatar:String?) {
 
 @Composable
 private fun BrandPreview() {
-    Box(Modifier.fillMaxSize()) {
-        BackgroundFrame()
-        Text("Twitch · Oprawa TV",color=TvColors.Text,fontWeight=FontWeight.Bold,fontSize=42.sp,
-            modifier=Modifier.align(Alignment.BottomStart).padding(40.dp))
-    }
+    Image(painterResource(R.drawable.oprawa_banner), "Twitch · Oprawa TV",
+        Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
 }

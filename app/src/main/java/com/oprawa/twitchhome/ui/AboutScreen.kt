@@ -1,7 +1,6 @@
 package com.oprawa.twitchhome.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -18,7 +17,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -29,7 +27,6 @@ import androidx.compose.ui.unit.sp
 
 import androidx.tv.material3.Text
 import com.oprawa.twitchhome.BuildConfig
-import com.oprawa.twitchhome.R
 import com.oprawa.twitchhome.update.ReleaseMonitor
 import com.oprawa.twitchhome.update.releaseNotes
 
@@ -130,8 +127,7 @@ fun AuthorScreen(onBack: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Image(painterResource(R.drawable.ic_launcher_glitch), null,
-                    Modifier.size(84.dp).background(TvColors.Accent, TvShapes.Panel))
+                TwitchMark(84.dp, description = null)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Twitch · Oprawa TV", color = TvColors.Link, fontSize = 16.sp)
                     Text("Версия ${BuildConfig.VERSION_NAME}", color = TvColors.Text, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)

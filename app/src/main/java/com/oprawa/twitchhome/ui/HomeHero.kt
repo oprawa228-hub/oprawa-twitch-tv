@@ -1,7 +1,6 @@
 package com.oprawa.twitchhome.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -12,7 +11,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
@@ -20,7 +18,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -30,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
-import com.oprawa.twitchhome.R
 import com.oprawa.twitchhome.data.Channel
 import com.oprawa.twitchhome.settings.AppSettings
 import com.oprawa.twitchhome.settings.ClockStyle
@@ -101,8 +97,7 @@ internal fun HomeHero(
                 .83f to dark.copy(alpha = .68f), 1f to dark)))
         Row(Modifier.fillMaxWidth().padding(horizontal = edge).padding(top = if (compact) 14.dp else 19.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Image(painterResource(R.drawable.twitch_wordmark), "Twitch", Modifier.size(82.dp, 29.dp),
-                colorFilter = ColorFilter.tint(Lilac), contentScale = ContentScale.Fit)
+            TwitchMark(29.dp)
             if (clockEnabled && clockSettings.showClock) HomeClock(clockSettings)
         }
         val buttonHeight = if (compact) 38.dp else 41.dp

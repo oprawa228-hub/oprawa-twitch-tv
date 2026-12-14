@@ -20,7 +20,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import com.oprawa.twitchhome.R
 import androidx.compose.ui.layout.ContentScale
@@ -289,8 +288,7 @@ private fun AccountStage(content: @Composable ColumnScope.() -> Unit) {
             .background(Brush.verticalGradient(0f to dark.copy(alpha = .48f), .46f to Color.Transparent, 1f to dark)))
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 54.dp, vertical = 34.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) {
-            Image(painterResource(R.drawable.twitch_wordmark), "Twitch", Modifier.size(100.dp,31.dp),
-                colorFilter = ColorFilter.tint(TvColors.Link))
+            TwitchMark(31.dp)
             Text("Аккаунт Twitch", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = TvColors.Text)
             content()
         }

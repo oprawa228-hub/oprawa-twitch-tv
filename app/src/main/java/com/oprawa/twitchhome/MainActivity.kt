@@ -7,7 +7,8 @@ import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
@@ -55,7 +56,7 @@ class MainActivity : ComponentActivity() {
         WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val pending = UpdateInstaller.pending(applicationContext)
-        setContent {
+        setCatalogContent { uhd ->
             TwitchTheme {
                 LaunchedEffect(Unit) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -72,7 +73,7 @@ class MainActivity : ComponentActivity() {
                                 monitor.checkIfDue()
                             }
                         }
-                        TwitchApp()
+                        TwitchApp(uhd)
                     }
                 }
             }
@@ -85,7 +86,7 @@ private const val liveButtonKey = "action:live"
 private const val favoriteButtonKey = "action:favorite"
 
 @Composable
-private fun TwitchApp() {
+private fun TwitchApp(uhd: UhdCatalog?) {
     var railOwnsFocus by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val repository = remember { TwitchRepository() }
@@ -520,6 +521,9 @@ private fun TwitchApp() {
     }
     DisposableEffect(pager) { onDispose { pageJob?.cancel(); pager.cancel() } }
     BackHandler(enabled=watching==null && !settingsOpen && !aboutOpen && !accountOpen) { back() }
+    val density = LocalDensity.current
+    val scale = uhd?.densityScale(watching == null && !accountOpen && route.kind != "search" && menuVideo == null) ?: 1f
+    CompositionLocalProvider(LocalDensity provides Density(density.density * scale, density.fontScale)) {
     Box(Modifier.fillMaxSize().background(TvColors.Background)) {
         val active=watching
         if(!settingsOpen && !aboutOpen && !accountOpen) {
@@ -812,6 +816,7 @@ private fun TwitchApp() {
                         navigate(Route("channel", video.channelLogin, video.channelLogin))
                 },
                 onClose={menuVideo=null})
+        }
         }
     }
 }

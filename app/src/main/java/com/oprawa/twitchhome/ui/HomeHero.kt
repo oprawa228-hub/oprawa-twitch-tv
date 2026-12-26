@@ -107,15 +107,16 @@ internal fun HomeHero(
                 .background(Brush.verticalGradient(0f to Color(0x84000000), .3f to clear, .53f to clear,
                     .83f to dark.copy(alpha = .68f), 1f to dark)))
         }
+        Box(Modifier.matchParentSize().menuTitleShade())
         Row(Modifier.fillMaxWidth().padding(horizontal = edge).padding(top = if (compact) 14.dp else 19.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            TwitchMark(29.dp)
+            Box(Modifier.slideWithMenu()) { TwitchMark(29.dp) }
             if (clockEnabled && clockSettings.showClock) HomeClock(clockSettings)
         }
         val buttonHeight = if (compact) 38.dp else 41.dp
         val controlOffset = if (compact) 19.dp else 36.dp
         val bodyTop = if (compact) 50.dp else 71.dp
-        Column(Modifier.width(bodyWidth)
+        Column(Modifier.width(bodyWidth).slideWithMenu()
             .padding(start = edge).offset(y = bodyTop)
             .height((height - bodyTop - buttonHeight - controlOffset - 10.dp).coerceAtLeast(92.dp)),
             verticalArrangement = Arrangement.Center) {
@@ -156,6 +157,8 @@ internal fun HomeHero(
         Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = edge)
             .padding(bottom = controlOffset), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.slideWithMenu(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             HomeAction(actions, "play", "Смотреть эфир · ${channel.name}", "Смотреть эфир", HomeIcon.Play,
                 height = buttonHeight, onLongClick = details, onClick = watch)
             HomeAction(actions, "details", "Канал · ${channel.name}", "Канал", HomeIcon.User,
@@ -164,6 +167,7 @@ internal fun HomeHero(
                 if (toggleFavorite == null) "Мои каналы" else "Избранное",
                 if (!compact && !narrow && toggleFavorite != null && followingFocused) "Избранное" else "",
                 HomeIcon.Heart, height = buttonHeight, lit = favorite, onClick = onFollowing, onLongClick = toggleFavorite)
+            }
             Spacer(Modifier.weight(1f))
             if (count > 1) {
                 HomeAction(actions, "prev", "Предыдущий эфир", "", HomeIcon.Previous,
@@ -182,7 +186,7 @@ internal fun HomeHero(
         if (followingFocused && !compact && toggleFavorite != null) {
             val hint = if (favorite) "Удерживайте OK, чтобы убрать канал из избранного"
                 else "Удерживайте OK, чтобы добавить канал в избранное"
-            Text(hint, Modifier.align(Alignment.BottomStart).padding(start=edge, bottom=9.dp),
+            Text(hint, Modifier.align(Alignment.BottomStart).slideWithMenu().padding(start=edge, bottom=9.dp),
                 fontSize=13.sp, fontWeight=FontWeight.Medium, color=TvColors.Link, maxLines=1)
         }
     }

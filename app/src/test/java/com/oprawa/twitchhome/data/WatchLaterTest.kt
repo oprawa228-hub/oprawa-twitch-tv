@@ -9,15 +9,15 @@ class WatchLaterTest {
         180, "vod", "test",
     )
 
-    @Test fun fullBookmarkShelfRoundTripsWithoutChangingTheResumeLimit() {
+    @Test fun fullBookmarkAndResumeShelvesRoundTripAndRespectTheirLimits() {
         val videos = (1..110).map(::vod)
         val raw = ResumeCards.toJson(videos, WatchLater.LIMIT)
         assertTrue(raw.length > 100_000)
         assertFalse(raw.contains("private"))
         val decoded = ResumeCards.fromJson(raw, WatchLater.LIMIT)
         assertEquals((1..100).map(Int::toString), decoded.map { it.id })
-        assertEquals(24, ResumeCards.fromJson(ResumeCards.toJson(videos)).size)
-        assertTrue(ResumeCards.fromJson(raw).isEmpty())
+        assertEquals(HistoryPolicy.LIMIT, ResumeCards.fromJson(ResumeCards.toJson(videos)).size)
+        assertTrue(ResumeCards.fromJson(raw, 24).isEmpty())
     }
 
     @Test fun duplicateIdsClipsAndInvalidIdsDoNotConsumeBookmarkSlots() {

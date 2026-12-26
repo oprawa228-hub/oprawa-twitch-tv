@@ -57,31 +57,58 @@ internal suspend fun recentChannelBroadcasts(
 internal class ContinueWatching(context: Context, identity: String) {
     private val storage = context.applicationContext.getSharedPreferences("continue_v1", Context.MODE_PRIVATE)
     private val key = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
-    fun read(): List<Video> = ResumeCards.fromJson(storage.getString(key, null))
+    private var lastRaw: String? = null
+    private var cached = emptyList<Video>()
+
+    @Synchronized fun read(): List<Video> {
+        val raw = runCatching { storage.getString(key, null) }.getOrNull()
+        if (raw != lastRaw) {
+            cached = ResumeCards.fromJson(raw)
+            lastRaw = raw
+        }
+        return cached
+    }
+
+    @Synchronized
     fun update(video: Video, position: Long) {
-        if (video.kind != "vod") return
-        val rows = read().filterNot { it.id == video.id }
-        val next = if (position > 0) listOf(video) + rows else rows
+        if (video.kind != "vod" || !HistoryPolicy.validId(video.id)) return
+        val current = read()
+        val card = ResumeCards.safe(video)
+        // The player updates its timestamp periodically. The poster list does
+        // not change with that timestamp, so avoid serializing it every 15 s.
+        if (position > 0 && current.firstOrNull() == card) return
+        val rows = current.filterNot { it.id == video.id }
+        if (position <= 0 && rows.size == current.size) return
+        val next = if (position > 0) listOf(card) + rows else rows
         storage.edit { putString(key, ResumeCards.toJson(next)) }
     }
 }
 internal object ResumeCards {
-    private const val DEFAULT_LIMIT = 24
+    private const val DEFAULT_LIMIT = HistoryPolicy.LIMIT
+
+    fun safe(video: Video): Video {
+        val poster = video.imageUrl.substringBefore('?').substringBefore('#').take(1024)
+        val image = poster.takeIf { it.startsWith("https://") &&
+            '@' !in it.substringAfter("://").substringBefore('/') }.orEmpty()
+        val login = video.channelLogin.takeIf { ChannelWatchPolicy.normalize(it) != null }.orEmpty()
+        return Video(video.id, video.title.take(300), image, video.durationSeconds.coerceAtLeast(0), "vod", login)
+    }
 
     fun toJson(rows: List<Video>, limit: Int = DEFAULT_LIMIT) = JSONArray().apply {
-        rows.filter { it.kind == "vod" && HistoryPolicy.validId(it.id) }.distinctBy { it.id }.take(limit).forEach {
-            put(JSONObject().put("id",it.id).put("title",it.title.take(300)).put("login",it.channelLogin)
-                .put("duration",it.durationSeconds).put("image",it.imageUrl.substringBefore('?').substringBefore('#').take(1024)))
+        rows.asSequence().filter { it.kind == "vod" && HistoryPolicy.validId(it.id) }
+            .distinctBy { it.id }.take(limit).map(::safe).forEach {
+            put(JSONObject().put("id",it.id).put("title",it.title).put("login",it.channelLogin)
+                .put("duration",it.durationSeconds).put("image",it.imageUrl))
         }
     }.toString()
     fun fromJson(raw: String?, limit: Int = DEFAULT_LIMIT): List<Video> = runCatching {
-        if(raw == null || raw.length > 100_000L * limit / DEFAULT_LIMIT) return emptyList()
+        if (limit !in 1..100 || raw == null || raw.length > 4_200L * limit) return emptyList()
         val json=JSONArray(raw)
         (0 until minOf(limit,json.length())).mapNotNull { index ->
             val item=json.optJSONObject(index) ?: return@mapNotNull null
             val id=item.optString("id")
             if(!HistoryPolicy.validId(id)) return@mapNotNull null
-            Video(id,item.optString("title"),item.optString("image"),item.optInt("duration"),"vod",item.optString("login"))
-        }
+            safe(Video(id,item.optString("title"),item.optString("image"),item.optInt("duration"),"vod",item.optString("login")))
+        }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 }

@@ -4,6 +4,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LivePlaylistProgressGuardTest {
+    @Test fun fullyPublishedPodHasOneFixedDeadlineEvenWhenPolledManyTimes() {
+        val guard = LivePlaylistProgressGuard()
+        for (now in 100L..18_100L step 1_000L)
+            guard.observe(7, 8, 16_000, 2_000, true, true, false, now, markedTailMs = 16_000)
+        assertTrue(guard.shouldDefer(18_099))
+        assertFalse(guard.shouldDefer(18_100))
+        assertFalse(guard.shouldDefer(31_000))
+        guard.observe(7, 9, 18_000, 2_000, true, true, false, 32_000)
+        assertFalse(guard.shouldDefer(32_001))
+    }
+
+    @Test fun staleTagsUnknownGapsAndReturningContentNeverGetCommercialGrace() {
+        val guard = LivePlaylistProgressGuard()
+        guard.observe(0, 20, 40_000, 2_000, true, true, false, 0)
+        assertFalse(guard.shouldDefer(8_000))
+        guard.observe(0, 22, 44_000, 2_000, true, true, false, 10_000, 45_000)
+        assertFalse(guard.shouldDefer(10_001))
+        guard.observe(0, 32, 64_000, 2_000, false, true, false, 12_000, 20_000)
+        assertTrue(guard.shouldDefer(21_000))
+        guard.observe(0, 33, 66_000, 2_000, false, true, false, 23_000)
+        assertFalse(guard.shouldDefer(23_001))
+        guard.observe(0, 34, 68_000, 2_000, false, true, true, 24_000, 2_000)
+        assertFalse(guard.shouldDefer(24_001))
+    }
+
+    @Test fun corruptCommercialDurationsAndVeryLongPodsCannotDeferRecoveryForever() {
+        assertEquals(0L, TwitchBreaks.stationaryBudgetMs(600_001, 2_000))
+        assertEquals(0L, TwitchBreaks.stationaryBudgetMs(-100, 2_000))
+        assertEquals(0L, TwitchBreaks.stationaryBudgetMs(16_000, 0))
+        assertEquals(35_235L, TwitchBreaks.stationaryBudgetMs(30_235, 5_000))
+        assertEquals(45_000L, TwitchBreaks.stationaryBudgetMs(240_000, Long.MAX_VALUE))
+    }
+
     private fun LivePlaylistProgressGuard.sample(count: Int, now: Long, marker: Boolean = true,
         sequence: Long = 0, ended: Boolean = false, start: Boolean = true) = observe(
         sequence, count, count * 2_000L, 5_000, start, marker, ended, now)

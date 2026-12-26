@@ -1,13 +1,13 @@
 package com.oprawa.twitchhome.playback
 
-/** One automatic source restart per explicit play/retry. READY does not renew the budget. */
+/** One restart per incident. Only explicit play/retry or two healthy minutes renew it. */
 internal class LiveSourceRecovery {
     private var used = false
 
     fun reset() { used = false }
 
-    fun claim(isLive: Boolean, isPlaylistFailure: Boolean, foreground: Boolean, hasItem: Boolean): Boolean {
-        if (used || !isLive || !isPlaylistFailure || !foreground || !hasItem) return false
+    fun claim(isLive: Boolean, isRecoverable: Boolean, foreground: Boolean, hasItem: Boolean): Boolean {
+        if (used || !isLive || !isRecoverable || !foreground || !hasItem) return false
         used = true
         return true
     }

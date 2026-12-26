@@ -32,8 +32,11 @@ data class ChatMessage(
 /** One read-only guest IRC WebSocket. No chat text or credentials are logged/persisted. */
 class ChatClient {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val client = OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS).build()
+    private val transport = lazy {
+        OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS).build()
+    }
+    private val client by transport
     private val lock = Any()
     private var socket: WebSocket? = null
     private var reconnect: Job? = null
@@ -91,9 +94,10 @@ class ChatClient {
         // Independent of the cancelled owner scope: TLS close may write close_notify.
         // Dispatching directly to shared IO creates no persistent cleanup scope/executor.
         Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable {
+            scope.cancel()
+            previous?.cancel()
+            if (!transport.isInitialized()) return@Runnable
             try {
-                scope.cancel()
-                previous?.cancel()
                 client.dispatcher.cancelAll()
                 client.connectionPool.evictAll()
             } finally {
@@ -119,7 +123,7 @@ class ChatClient {
         if (generation != epoch || channel != login) return
         mutableStatus.value = "Подключение к чату…"
         socket = client.newWebSocket(Request.Builder().url("wss://irc-ws.chat.twitch.tv:443").build(), object : WebSocketListener() {
-            private var pending = ""
+            private val frames = IrcFrames()
 
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 synchronized(lock) {
@@ -133,20 +137,20 @@ class ChatClient {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                // OkHttp serializes reads on this socket. Parse outside the lock used by
+                // the UI for hiding, switching or closing chat, then recheck ownership.
+                val events = frames.read(text)
                 synchronized(lock) {
                     if (!current(epoch, webSocket)) return
-                    if (text.length + pending.length > 65_536) {
+                    if (events == null) {
                         webSocket.close(1009, "Frame too large")
                         retryLocked(epoch, webSocket)
                         return
                     }
-                    pending += text
-                    // Twitch normally sends complete CRLF lines; preserve a partial trailing line.
-                    var index = pending.indexOf("\r\n")
-                    while (index >= 0) {
-                        val line = pending.substring(0, index)
-                        pending = pending.substring(index + 2)
-                        when (val event = IrcParser.parse(line)) {
+                    // A burst of messages and moderation events appears as one snapshot.
+                    mutableMessages.value = ChatTimeline.applyFrame(mutableMessages.value, events)
+                    for (event in events) {
+                        when (event) {
                             IrcEvent.RoomState -> {
                                 attempts = 0
                                 mutableStatus.value = "Чат · только чтение"
@@ -163,9 +167,9 @@ class ChatClient {
                                 mutableStatus.value = event.message
                                 return
                             }
-                            else -> handleLocked(event, webSocket)
+                            is IrcEvent.Ping -> webSocket.send("PONG :${event.payload}\r\n")
+                            else -> Unit
                         }
-                        index = pending.indexOf("\r\n")
                     }
                 }
             }
@@ -202,10 +206,31 @@ class ChatClient {
             }
         }
     }
+}
 
-    private fun handleLocked(event: IrcEvent?, webSocket: WebSocket) {
-        if (event is IrcEvent.Ping) webSocket.send("PONG :${event.payload}\r\n")
-        else mutableMessages.value = ChatTimeline.apply(mutableMessages.value, event)
+/** A socket has its own partial line. Never copy the rest of a busy frame for every message. */
+internal class IrcFrames {
+    private var pending = ""
+
+    fun read(text: String): List<IrcEvent>? {
+        if (text.length > 65_536 - pending.length) return null
+        val source = if (pending.isEmpty()) text else pending + text
+        val result = mutableListOf<IrcEvent>()
+        var start = 0
+        while (true) {
+            val end = source.indexOf("\r\n", start)
+            if (end < 0) break
+            val event = IrcParser.parse(source.substring(start, end))
+            start = end + 2
+            if (event == null) continue
+            result += event
+            if (event == IrcEvent.Reconnect || event is IrcEvent.Rejected) {
+                pending = ""
+                return result
+            }
+        }
+        pending = source.substring(start)
+        return result
     }
 }
 
@@ -220,6 +245,8 @@ internal sealed interface IrcEvent {
 }
 
 internal object IrcParser {
+    private val color = Regex("#[0-9a-fA-F]{6}")
+
     fun parse(line: String): IrcEvent? {
         if (line.isBlank()) return null
         var rest = line
@@ -255,7 +282,7 @@ internal object IrcParser {
                 if (name.isBlank()) return null
                 val normalized = if (body.startsWith("\u0001ACTION ") && body.endsWith('\u0001')) body.substring(8, body.length - 1) else body
                 IrcEvent.Message(ChatMessage(tags["id"]?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
-                    name.take(64), normalized.take(500), tags["color"]?.takeIf { it.matches(Regex("#[0-9a-fA-F]{6}")) } ?: "#A6B3C6",
+                    name.take(64), normalized.take(500), tags["color"]?.takeIf(color::matches) ?: "#A6B3C6",
                     login.take(64), tags["user-id"]?.takeIf { it.isNotBlank() }))
             }
             "CLEARMSG" -> tags["target-msg-id"]?.takeIf { it.isNotBlank() }?.let(IrcEvent::Delete)

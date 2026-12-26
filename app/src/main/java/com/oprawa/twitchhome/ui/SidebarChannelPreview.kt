@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.oprawa.twitchhome.data.Channel
+import com.oprawa.twitchhome.data.LiveSource
 import com.oprawa.twitchhome.data.Video
 
 /** Non-interactive companion to the focused shortcut. The rail owns OK and long OK. */
@@ -26,7 +27,7 @@ fun SidebarChannelPreview(
     videoEnabled: Boolean,
     soundEnabled: Boolean = false,
     animationsEnabled: Boolean = true,
-    resolvePreview: suspend (Channel) -> String,
+    resolvePreview: suspend (Channel) -> LiveSource,
 ) {
     val preview = rememberCatalogVideoPreview(channel, videoEnabled, false, resolvePreview, soundEnabled)
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 28.dp, top = 18.dp, bottom = 20.dp),

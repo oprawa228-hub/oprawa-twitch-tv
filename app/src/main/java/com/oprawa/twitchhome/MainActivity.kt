@@ -4,7 +4,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalDensity
@@ -54,7 +53,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val pending = UpdateInstaller.pending(applicationContext)
         setCatalogContent { uhd ->
             TwitchTheme {
@@ -112,6 +110,7 @@ private fun TwitchApp(uhd: UhdCatalog?) {
     val liveSources = remember(repository, auth, legacyLive) {
         LiveSourceResolver(session = { if (legacyLive) auth.legacyLiveSession() else null },
             guest = repository::resolveLive, authenticated = repository::resolveLegacyLive,
+            nowMs = SystemClock::elapsedRealtime,
             onEvent = { if (BuildConfig.DEBUG) android.util.Log.i("TwitchPlayback", it) })
     }
     LaunchedEffect(authState.loggedIn, authState.displayName) { liveSources.clear() }
@@ -524,6 +523,7 @@ private fun TwitchApp(uhd: UhdCatalog?) {
     val density = LocalDensity.current
     val scale = uhd?.densityScale(watching == null && !accountOpen && route.kind != "search" && menuVideo == null) ?: 1f
     CompositionLocalProvider(LocalUhdCatalog provides (scale == 2f),
+        LocalSkipCommercials provides settings.skipCommercials,
         LocalDensity provides Density(density.density * scale, density.fontScale)) {
     Box(Modifier.fillMaxSize().background(TvColors.Background)) {
         val active=watching
@@ -540,9 +540,13 @@ private fun TwitchApp(uhd: UhdCatalog?) {
                     android.view.KeyEvent.KEYCODE_DPAD_DOWN, android.view.KeyEvent.KEYCODE_DPAD_LEFT,
                     android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) { userNavigated = true }
             false
-        }, waitingForContent = waitingForCatalog, rail = { needsFocus ->
+        }, waitingForContent = waitingForCatalog, fixedHero = route.kind == "home",
+            channelPreview = railChannelPreview != null, rail = { needsFocus ->
             NavigationRail(selected=railChannelPreview?.let { "live:${it.id}" } ?: sectionFor(route),
                 onFocusOwnership={ owns -> railOwnsFocus=owns },
+                // Right from the current section only returns to the focused card.
+                // OK on Home remains the deliberate feed refresh action.
+                onReturnToSelected = { restoreRailOrigin() },
                 allowExpand=userNavigated,
                 needsInitialFocus=needsFocus,
                 animationsEnabled=settings.animationsEnabled,
@@ -822,32 +826,36 @@ private fun TwitchApp(uhd: UhdCatalog?) {
     }
 }
 
-@Composable private fun Viewing(target:Watching,repository:TwitchRepository,store:SettingsStore,identity:String,shelf:ContinueWatching,onChannelPage:()->Unit,resolveLive:suspend (String,Boolean)->String,onBack:()->Unit,
+@Composable private fun Viewing(target:Watching,repository:TwitchRepository,store:SettingsStore,identity:String,shelf:ContinueWatching,onChannelPage:()->Unit,resolveLive:suspend (String,Boolean)->LiveSource,onBack:()->Unit,
     onControlsVisibleChanged:(Boolean)->Unit) {
     val context=LocalContext.current
-    val session=remember { PlaybackSession(context) }
+    val skipCommercials = LocalSkipCommercials.current
+    val session=remember { PlaybackSession(context, skipCommercials = skipCommercials) }
     val resume = remember(target) { target.resume }
+    val lifecycleOwner=LocalLifecycleOwner.current
     var metadata by remember(target.id) { mutableStateOf(target.channel) }
-    LaunchedEffect(target.login) {
-        if(target.login.isNotBlank()) while(true) {
-            try { metadata=repository.channel(target.login) }
-            catch(cancel:CancellationException) { throw cancel } catch(_:Exception) { }
-            delay(60_000)
+    LaunchedEffect(target.login, lifecycleOwner) {
+        if (target.login.isNotBlank()) lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            do {
+                try { metadata = repository.channel(target.login) }
+                catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { }
+                if (target.kind != "live") break
+                delay(60_000)
+            } while (true)
         }
     }
     val chat=remember { ChatClient() }
     val settings by store.state.collectAsStateWithLifecycle()
-    val messages by chat.messages.collectAsStateWithLifecycle()
-    val chatStatus by chat.status.collectAsStateWithLifecycle()
     var chatPreviewEnabled by remember { mutableStateOf<Boolean?>(null) }
     val chatNeeded = chatPreviewEnabled ?: settings.chatEnabled
     val currentChatEnabled by rememberUpdatedState(chatNeeded)
-    val lifecycleOwner=LocalLifecycleOwner.current
     var resolving by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var denied by remember { mutableStateOf(false) }
     val access by remember(session) { session.state.map { it.vodAccess }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(initialValue = null)
+    val liveUrlRejected by remember(session) { session.state.map { it.liveUrlRejected }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(initialValue = false)
     var retry by remember { mutableIntStateOf(0) }
     val positions=remember(identity) { PlaybackHistory(context,identity) }
     val storyboards=remember { VodStoryboardRepository() }
@@ -879,8 +887,10 @@ private fun TwitchApp(uhd: UhdCatalog?) {
         savePosition()
         chat.release();session.release()
     } }
-    LaunchedEffect(session) {
-        while(true) { delay(15_000);savePosition() }
+    LaunchedEffect(session, lifecycleOwner) {
+        if (target.kind != "live") lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) { delay(15_000); if (session.player.isPlaying) savePosition() }
+        }
     }
     LaunchedEffect(target.login, chatNeeded) {
         if(target.kind=="live" && chatNeeded && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) chat.connect(target.login) else chat.close()
@@ -890,15 +900,16 @@ private fun TwitchApp(uhd: UhdCatalog?) {
         resolving=true;error=null;denied=false
         try {
             val variants = if(target.kind=="clip") repository.resolveClipVariants(target.id) else emptyList()
-            val url = when (target.kind) {
-                "live" -> resolveLive(target.id, retry == 0)
+            val live = if (target.kind == "live") resolveLive(target.id, retry == 0) else null
+            val url = live?.url ?: when (target.kind) {
                 "clip" -> variants.first().url
                 else -> repository.resolveVideo(target.id)
             }
             val restart = resume.takeIf { retry == 0 || session.player.mediaItemCount == 0 ||
                 (target.kind == "vod" && target.resume?.positionMs == 0L && session.player.currentPosition == 0L) }
             session.play(url,"${target.kind}:${target.id}",target.kind=="live",restart?.positionMs ?: positions.read(target.kind,target.id),
-                requestStartedAtMs=requestStartedAtMs, progressiveVariants=variants, initialPlayWhenReady=resume?.playWhenReady ?: true)
+                requestStartedAtMs=requestStartedAtMs, progressiveVariants=variants, initialPlayWhenReady=resume?.playWhenReady ?: true,
+                liveSource = live)
             if (target.kind == "vod") session.setPlaybackSpeed(positions.readSpeed(target.id))
             if(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))session.onBackground()
         } catch(cancel:CancellationException){throw cancel}
@@ -908,9 +919,11 @@ private fun TwitchApp(uhd: UhdCatalog?) {
         }
         finally{resolving=false}
     }
-    val renew = !resolving && error == null && shouldRefreshVod(access, retry)
+    val renew = !resolving && error == null && (shouldRefreshVod(access, retry) ||
+        (target.kind == "live" && liveUrlRejected))
     LaunchedEffect(renew) {
-        if (renew) {
+        // The collected snapshot can lag a just-prepared player by one frame.
+        if (renew && (target.kind != "live" || session.state.value.liveUrlRejected)) {
             savePosition()
             resolving = true
             retry++
@@ -929,7 +942,7 @@ private fun TwitchApp(uhd: UhdCatalog?) {
     }
     else PlayerScreen(session,if(target.kind=="live") metadata?.title?.takeIf { it.isNotBlank() } ?: target.title else target.title,target.subtitle,{ savePosition(); onBack() },
         chatContent=when (target.kind) {
-            "live" -> { previewSettings -> ChatPanel(messages, previewSettings, status=chatStatus) }
+            "live" -> { previewSettings -> LiveChatPanel(chat, previewSettings) }
             "vod" -> { previewSettings -> ChatPanel(replay.messages, previewSettings, status=replay.status) }
             else -> null
         },

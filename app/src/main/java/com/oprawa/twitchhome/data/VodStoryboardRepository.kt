@@ -43,8 +43,12 @@ class VodStoryboard internal constructor(
 
 /** Optional guest preview data. Separate from playback resolution, with no persistent sprite cache. */
 class VodStoryboardRepository {
-    private val client = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS)
-        .followRedirects(false).followSslRedirects(false).build()
+    private companion object {
+        val client by lazy {
+            OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS)
+                .followRedirects(false).followSslRedirects(false).build()
+        }
+    }
 
     suspend fun load(id: String): VodStoryboard? = withContext(Dispatchers.IO) {
         if (!id.matches(Regex("[0-9]{1,20}"))) return@withContext null

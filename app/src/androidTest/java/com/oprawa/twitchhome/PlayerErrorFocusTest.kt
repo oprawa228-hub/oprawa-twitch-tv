@@ -3,6 +3,7 @@ package com.oprawa.twitchhome
 import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -37,6 +38,45 @@ class PlayerErrorFocusTest {
     @Test fun firstOkRetriesWhenErrorArrivesAfterHudWasHidden() = retryWhenErrorArrivesAfterHudWasHidden(holdOk = false)
 
     @Test fun heldOkRetriesExactlyOnceWhenErrorArrivesAfterHudWasHidden() = retryWhenErrorArrivesAfterHudWasHidden(holdOk = true)
+
+    @Test fun endedStreamDoesNotRestartOnWakeAndFirstOkRequestsAFreshStream() {
+        var owned: PlaybackSession? = null
+        val retries = AtomicInteger()
+        val channels = AtomicInteger()
+        try {
+            ActivityScenario.launch(CatalogFocusHostActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    val session = PlaybackSession(activity, DefaultDataSource.Factory(activity))
+                    owned = session
+                    activity.setContent { TwitchTheme {
+                        PlayerScreen(session, "Ended live", "", onBack = {}, onOpenChannel = { channels.incrementAndGet() },
+                            onRetry = { retries.incrementAndGet() })
+                    } }
+                    // A live item deliberately ignores VOD resume positions. Use a short
+                    // HLS window with a real ENDLIST so Media3 reaches its natural end.
+                    session.play("asset:///qa-hls-fixture.m3u8", "live:ended", true)
+                }
+                assertTrue(device.wait(Until.hasObject(By.text("Эфир завершён")), 20_000))
+                val session = requireNotNull(owned)
+                scenario.onActivity { session.onBackground(); session.onForeground() }
+                settleRemoteMove()
+                assertEquals(PlaybackStatus.Ended, session.state.value.status)
+                device.pressDPadCenter()
+                settleRemoteMove()
+                assertEquals(1, retries.get())
+                device.pressDPadRight()
+                settleRemoteMove()
+                device.pressDPadCenter()
+                settleRemoteMove()
+                assertEquals(1, channels.get())
+                scenario.onActivity { session.play("asset:///qa-seek.mp4", "live:ended", true) }
+                assertTrue(device.wait(Until.gone(By.text("Эфир завершён")), 5_000))
+                val until = SystemClock.elapsedRealtime() + 5_000
+                while (!session.state.value.isPlaying && SystemClock.elapsedRealtime() < until) SystemClock.sleep(40)
+                assertTrue(session.state.value.isPlaying)
+            }
+        } finally { instrumentation.runOnMainSync { owned?.release() } }
+    }
 
     private fun retryWhenErrorArrivesAfterHudWasHidden(holdOk: Boolean) {
         var owned: PlaybackSession? = null

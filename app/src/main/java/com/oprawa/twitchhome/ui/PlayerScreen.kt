@@ -36,13 +36,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +54,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -123,7 +127,25 @@ fun PlayerScreen(
     posterUrl: String = "",
     onOpenChannel: (() -> Unit)? = null,
 ) {
-    val state by session.state.collectAsStateWithLifecycle()
+    // Clock, chat and the live HUD have independent clocks. A sliding live window
+    // has no progress bar to update and must not invalidate the entire player twice a second.
+    val playback = session.state.collectAsStateWithLifecycle()
+    val state by remember(session, playback) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val current = playback.value
+            if (current.isLive) current.copy(positionMs = 0, durationMs = 0, bufferedPositionMs = 0,
+                droppedFrames = 0, playbackSpeed = 1f) else current
+        }
+    }
+    val liveEnded = state.isLive && state.status == PlaybackStatus.Ended
+    val showResult = state.status == PlaybackStatus.Error || liveEnded
+    val host = androidx.compose.ui.platform.LocalView.current
+    val stayAwake = state.playWhenReady && (state.status == PlaybackStatus.Ready || state.status == PlaybackStatus.Buffering)
+    DisposableEffect(host, stayAwake) {
+        val previous = host.keepScreenOn
+        if (stayAwake) host.keepScreenOn = true
+        onDispose { host.keepScreenOn = previous }
+    }
     var hudVisible by remember(session) { mutableStateOf(true) }
     var speedOpen by remember(session) { mutableStateOf(false) }
     var qualityOpen by remember(session) { mutableStateOf(false) }
@@ -179,8 +201,11 @@ fun PlayerScreen(
     DisposableEffect(Unit) { onDispose { onChatPreview(null) } }
     val panelOpen = qualityOpen || speedOpen || chatSettingsOpen
     val reportControls by rememberUpdatedState(onControlsVisibleChanged)
-    LaunchedEffect(hudVisible, panelOpen, state.status == PlaybackStatus.Error) {
-        reportControls(hudVisible || panelOpen || state.status == PlaybackStatus.Error)
+    LaunchedEffect(hudVisible, panelOpen, showResult) {
+        reportControls(hudVisible || panelOpen || showResult)
+    }
+    LaunchedEffect(state.status, state.isLive) {
+        if (state.status == PlaybackStatus.Ended && !state.isLive) hudVisible = true
     }
     DisposableEffect(session) { onDispose { reportControls(false) } }
     fun closeSpeed() { returnFocus = "speed"; speedOpen = false; hudVisible = true; interaction++ }
@@ -201,6 +226,15 @@ fun PlayerScreen(
         interaction++
     }
 
+    fun moveSeek(direction: Int, heldMs: Long) {
+        if (state.isLive || state.durationMs <= 0 || !session.player.isCurrentMediaItemSeekable) return
+        if (!seek.active) {
+            seekWasPlaying = state.showPauseAction
+            seek = seek.begin(session.player.currentPosition, state.durationMs)
+            session.pause()
+        }
+        seek = seek.move(direction, heldMs)
+    }
     fun cancelSeek() {
         seek = seek.cancel()
         if (seekWasPlaying) session.resume()
@@ -212,11 +246,22 @@ fun PlayerScreen(
             chatSettingsOpen -> closeProfile()
             qualityOpen -> closeQuality()
             speedOpen -> closeSpeed()
-            hudVisible && state.status != PlaybackStatus.Error -> { hudVisible = false; interaction++ }
+            hudVisible && !showResult -> { hudVisible = false; interaction++ }
             else -> onBack()
         }
     }
     BackHandler { handleBack() }
+
+    val focusedWindow = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focusedWindow, showResult) {
+        if (!focusedWindow || showResult) {
+            swallowedKey = null
+            if (seek.active) {
+                seekWasPlaying = false
+                seek = seek.cancel()
+            }
+        }
+    }
 
     LaunchedEffect(qualityOpen) {
         if (qualityOpen && (state.canAutoSelectQuality || state.qualityOptions.isNotEmpty())) autoFocus.requestFocus()
@@ -227,27 +272,33 @@ fun PlayerScreen(
     LaunchedEffect(chatSettingsOpen) {
         if (chatSettingsOpen) draftFocus.requestFocus()
     }
-    LaunchedEffect(hudVisible, panelOpen, state.status == PlaybackStatus.Error) {
+    LaunchedEffect(hudVisible, panelOpen, showResult, liveEnded) {
+        if (!hudVisible || panelOpen || showResult) timelineFocused = false
         // One focus owner for panel returns, including Quality opened from the error screen.
         androidx.compose.runtime.withFrameNanos { }
         val returning = if (!panelOpen) returnFocus else null
         when {
             panelOpen -> Unit
-            returning == "quality" && (state.status != PlaybackStatus.Error || state.qualityOptions.isNotEmpty()) -> qualityFocus.requestFocus()
-            returning == "speed" && state.status != PlaybackStatus.Error -> speedFocus.requestFocus()
-            returning == "chat" && state.status != PlaybackStatus.Error -> chatFocus.requestFocus()
-            returning == "theater" && state.status != PlaybackStatus.Error -> theaterFocus.requestFocus()
-            returning == "clock" && state.status != PlaybackStatus.Error -> clockFocus.requestFocus()
-            returning == "options" && state.status != PlaybackStatus.Error -> optionsFocus.requestFocus()
-            state.status == PlaybackStatus.Error -> retryFocus.requestFocus()
+            returning == "quality" && !liveEnded && (!showResult || state.qualityOptions.isNotEmpty()) -> qualityFocus.requestFocus()
+            showResult -> retryFocus.requestFocus()
+            returning == "speed" -> speedFocus.requestFocus()
+            returning == "chat" -> chatFocus.requestFocus()
+            returning == "theater" -> theaterFocus.requestFocus()
+            returning == "clock" -> clockFocus.requestFocus()
+            returning == "options" -> optionsFocus.requestFocus()
+            returning == "timeline" && ((state.isLive && state.canCatchUp) || (!state.isLive && timelineEnabled)) ->
+                timelineFocus.requestFocus()
             hudVisible -> pauseFocus.requestFocus()
             else -> screenFocus.requestFocus()
         }
         if (!panelOpen) returnFocus = null
     }
-    LaunchedEffect(hudVisible, interaction, panelOpen, state.isPlaying, timelineFocused, seek.active) {
-        if (hudVisible && !panelOpen && state.isPlaying && !timelineFocused && !seek.active) {
-            delay(6_000)
+    val canHideControls = state.isPlaying || (state.waitingForLive && state.playWhenReady)
+    LaunchedEffect(hudVisible, interaction, panelOpen, canHideControls, timelineFocused, seek.active,
+        settings.controlsSeconds, focusedWindow) {
+        if (hudVisible && !panelOpen && canHideControls && !timelineFocused && !seek.active &&
+            settings.controlsSeconds > 0 && focusedWindow) {
+            delay(settings.controlsSeconds * 1_000L)
             hudVisible = false
         }
     }
@@ -257,7 +308,14 @@ fun PlayerScreen(
     val showSideChat = showChat && theater
     val clockInChat = showChat && effectiveSettings.clockPlacement == ClockPlacement.CHAT
     val videoClockVisible = effectiveSettings.showClock && !clockInChat && !qualityOpen && !speedOpen
-    val hudChromeVisible = hudVisible && !panelOpen && state.status != PlaybackStatus.Error
+    val hudChromeVisible = hudVisible && !panelOpen && !showResult
+    // The stream can catch up while the button is focused, or pause via a media key.
+    // Return focus before detaching the badge so arrows and auto-hide keep working.
+    LaunchedEffect(hudChromeVisible, timelineFocused, state.canCatchUp) {
+        if (hudChromeVisible && timelineFocused && state.isLive && !state.canCatchUp) {
+            pauseFocus.requestFocus()
+        }
+    }
     val videoInset = if (panelOpen) 24.dp else 0.dp
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val playbackAreaWidth = maxWidth - if (panelOpen) 300.dp else 0.dp
@@ -268,17 +326,47 @@ fun PlayerScreen(
         .onPreviewKeyEvent { event ->
             val native = event.nativeKeyEvent
             val code = native.keyCode
+            val down = native.action == AndroidKeyEvent.ACTION_DOWN
+            val arrow = code == AndroidKeyEvent.KEYCODE_DPAD_LEFT || code == AndroidKeyEvent.KEYCODE_DPAD_RIGHT
+            // A focus transfer can swallow the release from the old node. A new
+            // press must never be treated as the tail of the previous gesture.
+            if (down && native.repeatCount == 0) swallowedKey = null
             if (code == AndroidKeyEvent.KEYCODE_BACK && !chatSettingsOpen) {
                 // Consume before Compose focus navigation can move child focus to this root.
                 // DOWN (including repeats) does nothing; one uncancelled UP closes one layer.
                 if (native.action == AndroidKeyEvent.ACTION_UP && !native.isCanceled) handleBack()
                 true
             } else if (swallowedKey == code) {
+                if (down && arrow && seek.active && native.repeatCount > 0) {
+                    moveSeek(if (code == AndroidKeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1, native.eventTime - native.downTime)
+                }
                 if (native.action == AndroidKeyEvent.ACTION_UP) swallowedKey = null
                 true
-            } else if (!hudVisible && !panelOpen && state.status != PlaybackStatus.Error && code in revealKeys) {
-                if (native.action == AndroidKeyEvent.ACTION_DOWN) {
+            } else if (code == AndroidKeyEvent.KEYCODE_DPAD_LEFT && (qualityOpen || speedOpen)) {
+                if (down && native.repeatCount == 0) {
                     swallowedKey = code
+                    if (qualityOpen) closeQuality() else closeSpeed()
+                }
+                true
+            } else if (code == AndroidKeyEvent.KEYCODE_DPAD_DOWN && seek.active) {
+                if (down && native.repeatCount == 0) {
+                    swallowedKey = code
+                    cancelSeek()
+                    pauseFocus.requestFocus()
+                }
+                true
+            } else if (!hudVisible && !panelOpen && !showResult && code in revealKeys) {
+                if (down && native.repeatCount == 0) {
+                    swallowedKey = code
+                    if (arrow && !state.isLive && state.durationMs > 0 && session.player.isCurrentMediaItemSeekable) {
+                        timelineEnabled = true
+                        returnFocus = "timeline"
+                        moveSeek(if (code == AndroidKeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1, 0)
+                    } else if (state.isLive && state.canCatchUp && code == AndroidKeyEvent.KEYCODE_DPAD_UP) {
+                        returnFocus = "timeline"
+                    } else if (state.isLive && code == AndroidKeyEvent.KEYCODE_DPAD_RIGHT) {
+                        returnFocus = "quality"
+                    }
                     hudVisible = true
                     interaction++
                 }
@@ -287,7 +375,7 @@ fun PlayerScreen(
                 if (native.action == AndroidKeyEvent.ACTION_DOWN) interaction++
                 false
             }
-        }.focusable(enabled = !hudVisible && !panelOpen && state.status != PlaybackStatus.Error)) {
+        }.focusable(enabled = !hudVisible && !panelOpen && !showResult)) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().background(if (panelOpen) PlayerBackground else Color.Black)) {
             // The ContentFrame stays at the same composition location when panels change size.
             Column(Modifier.fillMaxSize().padding(videoInset)) {
@@ -295,7 +383,7 @@ fun PlayerScreen(
                     contentAlignment = Alignment.Center) {
                     ContentFrame(player = session.player, modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit)
-                    if (state.firstFrameMs == null && state.status == PlaybackStatus.Buffering && posterUrl.isNotBlank()) {
+                    if (state.waitingForLive || (state.firstFrameMs == null && state.status == PlaybackStatus.Buffering && posterUrl.isNotBlank())) {
                         PlaybackArtwork(posterUrl, Modifier.matchParentSize())
                     }
                 }
@@ -358,38 +446,35 @@ fun PlayerScreen(
                 }
             }
 
-            if (state.status == PlaybackStatus.Buffering && state.firstFrameMs == null) {
+            if (state.waitingForLive && !showResult) {
+                BreakNotice(Modifier.align(Alignment.Center).zIndex(2f), paused = !state.playWhenReady)
+            } else if (state.status == PlaybackStatus.Buffering && state.firstFrameMs == null) {
                 ConnectingLabel(Modifier.align(Alignment.Center).zIndex(2f))
-            } else if (state.status == PlaybackStatus.Buffering) {
-                Text("Буферизация…",
-                    color = PlayerText, fontSize = 16.sp,
-                    modifier = Modifier.align(Alignment.Center).zIndex(2f)
-                        .background(PlayerPanel.copy(alpha = 0.92f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 20.dp, vertical = 12.dp))
+            } else if (state.status == PlaybackStatus.Buffering && state.playWhenReady && !seek.active) {
+                RebufferLabel(Modifier.align(Alignment.Center).zIndex(2f))
             }
 
-            if (state.status == PlaybackStatus.Error && !panelOpen) {
+            if (showResult && !panelOpen) {
                 Column(Modifier.align(Alignment.Center).zIndex(2f).width(440.dp)
                     .background(PlayerPanel, RoundedCornerShape(8.dp)).padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text("Видео недоступно", color = PlayerText, fontSize = 23.sp,
+                    Text(if (liveEnded) "Эфир завершён" else "Видео недоступно", color = PlayerText, fontSize = 23.sp,
                         fontWeight = FontWeight.SemiBold)
-                    Text(state.error ?: "Попробуйте открыть канал заново.", color = PlayerMuted,
+                    Text(if (liveEnded) "Если стример вернулся, подключитесь ещё раз."
+                        else state.error ?: "Попробуйте открыть канал заново.", color = PlayerMuted,
                         fontSize = 16.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PlayerAction("Повторить", Modifier.focusRequester(retryFocus)) { onRetry() }
-                        if (state.qualityOptions.isNotEmpty()) {
+                        PlayerAction(if (liveEnded) "Обновить эфир" else "Повторить", Modifier.focusRequester(retryFocus)) { onRetry() }
+                        if (liveEnded && onOpenChannel != null) {
+                            PlayerAction("Канал") { onOpenChannel() }
+                        } else if (!liveEnded && state.qualityOptions.isNotEmpty()) {
                             PlayerAction("Качество", Modifier.focusRequester(qualityFocus)) { qualityOpen = true }
                         }
                         PlayerAction("Назад") { onBack() }
                     }
                 }
             } else if (hudChromeVisible) {
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha=.55f), .19f to Color.Transparent,
-                    .34f to Color.Transparent, .53f to Color.Black.copy(alpha=.38f),
-                    .68f to Color.Black.copy(alpha=.64f), .90f to Color.Black.copy(alpha=.82f),
-                    1f to Color.Black.copy(alpha=.94f))))
+                Box(Modifier.fillMaxSize().playbackShade())
                 val edge = if (maxWidth < 810.dp) 28.dp else 38.dp
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .onSizeChanged { hudHeight=with(density) { it.height.toDp() } }
@@ -412,19 +497,19 @@ fun PlayerScreen(
                             fontWeight=FontWeight.Bold, lineHeight=32.sp, maxLines=2,
                             overflow=TextOverflow.Ellipsis, modifier=Modifier.padding(top=7.dp))
                     }
-                    if (state.isLive) LiveProgress(viewers, state.showPauseAction)
+                    if (state.isLive) LiveProgress(viewers, state.showPauseAction, onBreak = state.waitingForLive,
+                        showCatchUp = state.canCatchUp || timelineFocused,
+                        badgeModifier = Modifier.focusRequester(timelineFocus).focusProperties { down = pauseFocus }
+                            .onFocusChanged { timelineFocused = it.isFocused },
+                        onCatchUp = {
+                            pauseFocus.requestFocus()
+                            session.seekToLive()
+                        })
                     else VodProgress(state, seek.targetMs, timelineEnabled,
                         Modifier.focusRequester(timelineFocus).focusProperties { down=pauseFocus },
                         storyboard = storyboard,
                         onFocus = { timelineFocused=it },
-                        onMove = { direction, held ->
-                            if (!seek.active && state.durationMs > 0) {
-                                seekWasPlaying=state.showPauseAction
-                                seek=seek.begin(session.player.currentPosition, state.durationMs)
-                                session.pause()
-                            }
-                            seek=seek.move(direction,held)
-                        }, onConfirm = {
+                        onMove = ::moveSeek, onConfirm = {
                             val result=seek.confirm(); seek=result.next
                             result.targetMs?.let { session.seekTo(it, seekWasPlaying) }
                         })
@@ -468,7 +553,9 @@ fun PlayerScreen(
                             if (!state.isLive) PlayerAction("Назад на 10 секунд", icon=PlayerGlyph.BACK, iconSize=actionWidth,
                                 onFocused={ focusedControl = HudControl.Rewind }) { session.seekBy(-10_000) }
                             PlayerAction(if (state.showPauseAction) "Пауза" else if (state.isLive) "К эфиру" else "Смотреть",
-                                Modifier.focusRequester(pauseFocus), icon=if(state.showPauseAction) PlayerGlyph.PAUSE else PlayerGlyph.PLAY,
+                                Modifier.focusRequester(pauseFocus).focusProperties {
+                                    if (state.isLive && state.canCatchUp) up = timelineFocus
+                                }, icon=if(state.showPauseAction) PlayerGlyph.PAUSE else PlayerGlyph.PLAY,
                                 prominent=true, onFocused={ timelineEnabled=true; focusedControl = HudControl.PlayPause }) {
                                 if (state.showPauseAction) session.pause() else session.resume()
                             }
@@ -477,14 +564,15 @@ fun PlayerScreen(
                         }
                         Row(capsule.align(Alignment.CenterEnd), horizontalArrangement=Arrangement.spacedBy(gap),
                             verticalAlignment=Alignment.CenterVertically) {
-                            if (isVod && !state.isLive) PlayerAction("Скорость · ${VodPlaybackSpeed.label(state.playbackSpeed)}",
-                                Modifier.focusRequester(speedFocus), badge=VodPlaybackSpeed.label(state.playbackSpeed).replace('.', ','),
-                                iconSize=actionWidth, onFocused={ focusedControl = HudControl.Speed }) { speedOpen=true }
                             val quality = state.activeQuality.ifBlank { "Авто" }
                             PlayerAction("Качество", Modifier.focusRequester(qualityFocus), icon=PlayerGlyph.QUALITY,
                                 iconSize=actionWidth, badge=if (compact) null else quality.substringBefore('p').let {
                                     if (quality.contains('p')) "${it}p" else it
                                 }, onFocused={ focusedControl = HudControl.Quality }) { qualityOpen=true }
+                            if (isVod && !state.isLive) PlayerAction("Скорость · ${VodPlaybackSpeed.label(state.playbackSpeed)}",
+                                Modifier.focusRequester(speedFocus), icon = PlayerGlyph.SPEED,
+                                badge = VodPlaybackSpeed.label(state.playbackSpeed).replace('.', ',').takeIf { state.playbackSpeed != 1f },
+                                iconSize=actionWidth, onFocused={ focusedControl = HudControl.Speed }) { speedOpen=true }
                             PlayerAction(if(muted) "Включить звук" else "Выключить звук",
                                 icon=if(muted) PlayerGlyph.MUTE else PlayerGlyph.SOUND,
                                 iconSize=actionWidth, onFocused={ focusedControl = HudControl.Sound }) {
@@ -506,7 +594,7 @@ fun PlayerScreen(
                         }
                     }
                     val caption = if (timelineFocused) {
-                        if (seek.active) "ОК  Перейти   ·   Назад  Отменить" else "Перемотка · ← →"
+                        if (state.isLive) "Вернуться к прямому эфиру" else if (seek.active) "" else "Перемотка"
                     } else when (focusedControl) {
                         HudControl.Channel -> "Канал"
                         HudControl.Rewind -> "Назад на 10 секунд"
@@ -517,9 +605,9 @@ fun PlayerScreen(
                         HudControl.Quality -> "Качество · ${state.activeQuality.ifBlank { "Авто" }}"
                         HudControl.Sound -> if (muted) "Включить звук" else "Выключить звук"
                         HudControl.Options -> if (chatContent==null) "Настройки часов" else "Настройки чата"
-                        HudControl.Chat -> "Чат поверх видео · Долгое ОК для настройки"
-                        HudControl.Theater -> "Кинотеатр · Долгое ОК для настройки"
-                        HudControl.Clock -> "Часы · Долгое ОК для настройки"
+                        HudControl.Chat -> "Чат поверх видео"
+                        HudControl.Theater -> "Кинотеатр"
+                        HudControl.Clock -> "Часы"
                     }
                     val captionAlignment = when {
                         timelineFocused -> TextAlign.Center
@@ -565,13 +653,14 @@ fun PlayerScreen(
                 .border(1.dp, TvColors.Border).padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("Качество видео", color = PlayerText, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-                Text(if (state.canAutoSelectQuality) "Авто подбирает качество по скорости сети"
+                Text(if (state.canAutoSelectQuality) "Авто учитывает скорость сети и возможности устройства"
                     else "Выберите качество клипа", color = PlayerMuted, fontSize = 12.sp)
                 LazyColumn(state = rememberLazyListState(initialFirstVisibleItemIndex =
                     if(state.selectedQualityId==null) 0 else (state.qualityOptions.indexOfFirst { it.id==state.selectedQualityId }.coerceAtLeast(0) + if(state.canAutoSelectQuality) 1 else 0)),
                     modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (state.canAutoSelectQuality) item {
-                        PlayerAction(if (state.selectedQualityId == null) "✓ Авто" else "Авто",
+                        val actual = state.activeQuality.takeIf { state.selectedQualityId == null && it.isNotBlank() }
+                        PlayerAction(if (state.selectedQualityId == null) "✓ Авто" + (actual?.let { "  ·  $it" } ?: "") else "Авто",
                             Modifier.fillMaxWidth().then(if (state.selectedQualityId == null) Modifier.focusRequester(autoFocus) else Modifier)) {
                             session.selectQuality(null); closeQuality()
                         }
@@ -662,16 +751,46 @@ private fun VodProgress(state: PlaybackState, targetMs: Long?, enabled: Boolean,
     }
 }
 
-private val PlaybackPurple = Color(0xFFA66DF9)
+@Composable
+private fun RebufferLabel(modifier: Modifier) {
+    // Brief seeks and rendition changes should not flash a message over the picture.
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(350); visible = true }
+    if (visible) Text("Буферизация…", color = PlayerText, fontSize = 16.sp,
+        modifier = modifier.background(PlayerPanel.copy(alpha = 0.92f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 20.dp, vertical = 12.dp))
+}
 
 @Composable
-private fun LiveProgress(viewers: Int?, playing: Boolean) {
+internal fun BreakNotice(modifier: Modifier = Modifier, paused: Boolean = false) {
+    Row(modifier.background(TvColors.Surface.copy(alpha = .94f), TvShapes.Control)
+        .padding(horizontal = 17.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
+        TwitchMark(25.dp, description = null)
+        Text(if (paused) "Эфир на паузе" else "Эфир продолжится автоматически",
+            color = TvColors.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+private val PlaybackPurple = Color(0xFFA66DF9)
+
+internal fun Modifier.playbackShade(): Modifier = background(Brush.verticalGradient(
+    0f to Color.Black.copy(alpha=.55f), .19f to Color.Transparent,
+    .34f to Color.Transparent, .53f to Color.Black.copy(alpha=.38f),
+    .68f to Color.Black.copy(alpha=.64f), .90f to Color.Black.copy(alpha=.82f),
+    1f to Color.Black.copy(alpha=.94f)))
+
+@Composable
+internal fun LiveProgress(viewers: Int?, playing: Boolean, modifier: Modifier = Modifier, showCatchUp: Boolean = false,
+    onBreak: Boolean = false, badgeModifier: Modifier = Modifier, onCatchUp: () -> Unit = {}) {
     // A sliding HLS window position is not the stream's age and cannot be used as a clock.
-    Row(Modifier.fillMaxWidth().heightIn(min=32.dp), horizontalArrangement=Arrangement.spacedBy(12.dp),
+    Row(modifier.fillMaxWidth().heightIn(min=32.dp), horizontalArrangement=Arrangement.spacedBy(12.dp),
         verticalAlignment=Alignment.CenterVertically) {
-        Text(if (playing) "В эфире" else "Пауза", color=Color.White, fontSize=13.sp,
+        if (showCatchUp) PlayerAction("К эфиру", modifier = badgeModifier, active = true, onClick = onCatchUp)
+        else Text(when { !playing -> "Пауза"; onBreak -> "Перерыв"; else -> "В эфире" },
+            color=Color.White, fontSize=13.sp,
             lineHeight=17.sp, fontWeight=FontWeight.Bold,
-            modifier=Modifier.background(if (playing) Color(0xFFC3223C) else Color(0xFF414149), CircleShape)
+            modifier=Modifier.background(if (playing && !onBreak) Color(0xFFC3223C) else Color(0xFF414149), CircleShape)
                 .padding(horizontal=10.dp, vertical=3.dp))
         Canvas(Modifier.weight(1f).height(24.dp)) {
             val edge = Offset(size.width-6.dp.toPx(), size.height/2)
@@ -691,13 +810,15 @@ private fun LiveProgress(viewers: Int?, playing: Boolean) {
 }
 
 @Composable
-private fun PlayerAction(label: String, modifier: Modifier = Modifier,
+internal fun PlayerAction(label: String, modifier: Modifier = Modifier,
     active: Boolean = false, icon: PlayerGlyph? = null, prominent: Boolean = false, badge: String? = null,
     iconSize: androidx.compose.ui.unit.Dp = 44.dp,
+    displayOnly: Boolean = false,
     onFocused: () -> Unit = {}, onLongClick: ((Int?) -> Unit)? = null, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+    var actualFocus by remember { mutableStateOf(false) }
+    val focused = if (displayOnly) prominent else actualFocus
     var longTriggered by remember { mutableStateOf(false) }
-    LaunchedEffect(focused, label) { if(focused) onFocused() }
+    var pressedKey by remember { mutableIntStateOf(AndroidKeyEvent.KEYCODE_UNKNOWN) }
     val hasIcon = icon != null || badge != null
     val buttonShape = if (hasIcon) CircleShape else TvShapes.Control
     val buttonExtent = when {
@@ -711,7 +832,13 @@ private fun PlayerAction(label: String, modifier: Modifier = Modifier,
         else -> Modifier
     }
     Box(modifier.then(buttonExtent)
-        .onFocusChanged { focused = it.isFocused; if(it.isFocused) onFocused(); if (!it.isFocused) longTriggered = false }
+        .then(if (displayOnly) Modifier else Modifier.onFocusChanged {
+            actualFocus = it.isFocused
+            if (it.isFocused) onFocused() else {
+                longTriggered = false
+                pressedKey = AndroidKeyEvent.KEYCODE_UNKNOWN
+            }
+        })
         .background(when {
             focused -> PlayerFocus
             active -> Color(0xFF483069)
@@ -719,15 +846,21 @@ private fun PlayerAction(label: String, modifier: Modifier = Modifier,
             else -> TvColors.Raised
         }, buttonShape)
         .then(if (active && focused) Modifier.border(2.dp, PlaybackPurple, buttonShape) else Modifier)
-        .onKeyEvent { event ->
+        .then(if (displayOnly) Modifier else Modifier.onKeyEvent { event ->
             val key = event.nativeKeyEvent
             if (key.keyCode in confirmKeys) {
                 val held = key.isLongPress || key.eventTime - key.downTime >= ViewConfiguration.getLongPressTimeout()
+                if (key.action == AndroidKeyEvent.ACTION_DOWN && key.repeatCount == 0) {
+                    pressedKey = key.keyCode
+                    longTriggered = false
+                }
+                if (pressedKey != key.keyCode) return@onKeyEvent true
                 if (key.action == AndroidKeyEvent.ACTION_DOWN && held && !longTriggered && onLongClick != null) {
                     longTriggered = true
                     onLongClick(key.keyCode)
                 }
                 if (key.action == AndroidKeyEvent.ACTION_UP) {
+                    pressedKey = AndroidKeyEvent.KEYCODE_UNKNOWN
                     if (!key.isCanceled && !longTriggered) {
                         if (held && onLongClick != null) onLongClick(null) else onClick()
                     }
@@ -743,7 +876,7 @@ private fun PlayerAction(label: String, modifier: Modifier = Modifier,
             onClick { onClick(); true }
             if (onLongClick != null) semanticLongClick("Открыть настройки") { onLongClick(null); true }
         }
-        .focusable().then(if(!hasIcon) Modifier.padding(horizontal = 14.dp, vertical = 11.dp) else Modifier),
+        .focusable()).then(if(!hasIcon) Modifier.padding(horizontal = 14.dp, vertical = 11.dp) else Modifier),
         contentAlignment = if(hasIcon) Alignment.Center else Alignment.CenterStart) {
         if (hasIcon) {
             val color = when {

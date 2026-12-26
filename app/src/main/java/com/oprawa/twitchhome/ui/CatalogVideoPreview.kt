@@ -1,5 +1,6 @@
 package com.oprawa.twitchhome.ui
 
+import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -22,23 +23,31 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import com.oprawa.twitchhome.playback.AvcResolutionCompatibility
+import com.oprawa.twitchhome.playback.LiveBreakPlayback
+import com.oprawa.twitchhome.playback.LiveHlsSourceFactory
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.compose.ContentFrame
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import com.oprawa.twitchhome.data.Channel
+import com.oprawa.twitchhome.data.LiveSource
 import com.oprawa.twitchhome.BuildConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
+
+internal val LocalSkipCommercials = androidx.compose.runtime.staticCompositionLocalOf { true }
 
 /** A catalog owns one preview, independently of the full-screen player's MediaSession. */
 internal class CatalogPreview(val channelId: String, val player: ExoPlayer) {
@@ -50,15 +59,22 @@ private val previewSerials = AtomicLong()
 /** Main-thread lease: a newly visible preview silences the previous surface synchronously. */
 @androidx.annotation.OptIn(UnstableApi::class)
 private object PreviewAudio {
+    val attributes: AudioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
     private var owner: ExoPlayer? = null
     fun claim(player: ExoPlayer) {
-        if (owner !== player) owner?.volume = 0f
+        if (owner === player) return
+        owner?.let(::release)
         owner = player
+        player.setAudioAttributes(attributes, true)
         player.volume = .45f
     }
     fun release(player: ExoPlayer) {
         player.volume = 0f
-        if (owner === player) owner = null
+        if (owner === player) {
+            owner = null
+            player.setAudioAttributes(attributes, false)
+        }
     }
 }
 
@@ -130,16 +146,44 @@ private class CatalogPreviewResources {
     }
 }
 
+/** A small independent buffer for the one visible preview. Subclassing Media3's
+ * implementation keeps its PlayerId-aware allocator and all lifecycle callbacks. */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class PreviewLoadControl(private val liveBreak: LiveBreakPlayback) : DefaultLoadControl(
+    DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+    1_000, 1_000, 5_000, 5_000, 250, 250, 500, 500,
+    DEFAULT_TARGET_BUFFER_BYTES,
+    DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS,
+    DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS_FOR_LOCAL_PLAYBACK,
+    DEFAULT_BACK_BUFFER_DURATION_MS, DEFAULT_RETAIN_BACK_BUFFER_FROM_KEYFRAME,
+) {
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
+        liveBreak.readyToStart() && super.shouldStartPlayback(parameters)
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun buildCatalogPreviewPlayer(context: Context, dataSource: DataSource.Factory,
+    liveBreak: LiveBreakPlayback, skipCommercials: Boolean): ExoPlayer {
+    val mediaSource = DefaultMediaSourceFactory(context).setDataSourceFactory(dataSource)
+    val renderers = DefaultRenderersFactory(context)
+        .setMediaCodecSelector(AvcResolutionCompatibility.selector()).setEnableDecoderFallback(true)
+    return ExoPlayer.Builder(context, renderers)
+        .setMediaSourceFactory(LiveHlsSourceFactory(mediaSource, dataSource, null, false, skipCommercials))
+        .setLoadControl(PreviewLoadControl(liveBreak))
+        .build()
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun rememberCatalogVideoPreview(
     channel: Channel?,
     enabled: Boolean,
     scrolling: Boolean,
-    resolvePreview: (suspend (Channel) -> String)?,
+    resolvePreview: (suspend (Channel) -> LiveSource)?,
     soundEnabled: Boolean = false,
 ): CatalogPreview? {
     val context = LocalContext.current.applicationContext
+    val skipCommercials = LocalSkipCommercials.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var foreground by remember(lifecycle) {
         mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -167,7 +211,7 @@ internal fun rememberCatalogVideoPreview(
         }
     }
 
-    LaunchedEffect(channel?.id, channel?.login, channel?.live, enabled, scrolling,
+    LaunchedEffect(channel?.id, channel?.login, channel?.live, enabled, scrolling, skipCommercials,
         foreground, resolvePreview != null) {
         preview = null
         if (channel == null || !channel.live || !enabled || scrolling || !foreground) return@LaunchedEffect
@@ -178,22 +222,19 @@ internal fun rememberCatalogVideoPreview(
             delay(700)
             val source = withTimeout(12_000) { resolver(channel) }
             coroutineContext.ensureActive()
-            if (source.isBlank()) return@LaunchedEffect
-            val player = ExoPlayer.Builder(context)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(context)
-                    .setDataSourceFactory(OkHttpDataSource.Factory(resources.http)))
-                .setLoadControl(DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(1_000, 5_000, 250, 500)
-                    .build())
-                .build()
+            if (source.url.isBlank()) return@LaunchedEffect
+            val dataSource = OkHttpDataSource.Factory(resources.http)
+            val liveBreak = LiveBreakPlayback()
+            val player = buildCatalogPreviewPlayer(context, dataSource, liveBreak, skipCommercials)
             val owned = resources.own(player)
             ownedPlayer = owned
             val activePreview = CatalogPreview(channel.id, player)
-            val firstFrame = CompletableDeferred<Boolean>()
-            val ended = CompletableDeferred<Unit>()
+            var firstFrame = false
+            var ended = false
             player.volume = 0f
-            player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            // Volume zero alone still requests Android audio focus. Acquire it only
+            // for an audible, visible preview, and give it back during a commercial.
+            player.setAudioAttributes(PreviewAudio.attributes, false)
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !currentSound)
                 .setMaxVideoSize(640, 360)
@@ -201,31 +242,47 @@ internal fun rememberCatalogVideoPreview(
                 .build()
             player.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
-                    activePreview.rendered = true
-                    if (!firstFrame.isCompleted) owned.firstFrame()
-                    firstFrame.complete(true)
+                    if (!liveBreak.waiting && liveBreak.readyToStart()) activePreview.rendered = true
+                    if (!firstFrame) owned.firstFrame()
+                    firstFrame = true
                 }
                 override fun onPlayerError(error: PlaybackException) {
-                    firstFrame.complete(false)
-                    ended.complete(Unit)
+                    source.discard()
+                    ended = true
                 }
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_ENDED) {
-                        firstFrame.complete(false)
-                        ended.complete(Unit)
+                        source.discard()
+                        ended = true
                     }
                 }
             })
             preview = activePreview
-            player.setMediaItem(MediaItem.fromUri(source))
+            player.setMediaItem(MediaItem.Builder().setUri(source.url).setTag(source)
+                .setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
+                    .setMinPlaybackSpeed(.97f).setMaxPlaybackSpeed(1.03f).build()).build())
             player.prepare()
             player.play()
-            if (withTimeoutOrNull(15_000) { firstFrame.await() } != true) return@LaunchedEffect
-            ended.await()
+            var deadline = android.os.SystemClock.elapsedRealtime() + 15_000
+            while (!ended) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (liveBreak.update(player)) {
+                    activePreview.rendered = false
+                    PreviewAudio.release(player)
+                    if (liveBreak.progressing(now)) deadline = now + 15_000
+                } else if (firstFrame && player.isPlaying) {
+                    activePreview.rendered = true
+                    liveBreak.rememberPreview(player, source)
+                    deadline = now + 15_000
+                }
+                if (now >= deadline) break
+                delay(400)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             // Preview is optional: retain the poster without an error banner or URL logging.
+            if (BuildConfig.DEBUG) Log.d("TwitchCatalogPreview", "preview_error=" + error.javaClass.simpleName)
         } finally {
             if (preview?.player === ownedPlayer?.player) preview = null
             resources.release(ownedPlayer)

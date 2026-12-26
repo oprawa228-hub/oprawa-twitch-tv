@@ -156,7 +156,15 @@ class SidebarNavigationTest {
         assertFocused("Рекомендации")
         val (open, openRail) = awaitMenuLayout { it.width() > compactRail.width() }
         assertTrue("The menu did not expand", openRail.width() > compactRail.width())
-        assertTrue("The grid did not yield width to the rail", open.width() < before.width())
+        assertEquals("Rail must not scale a catalog card", before.width(), open.width())
+        assertEquals("Rail must keep the original text baseline", before.top, open.top)
+        // Android extends the accessible 41 dp icon to a 48 dp touch target on both
+        // sides. Its centre, unlike the right bound, still reflects the actual layout.
+        val displacement = open.left - before.left
+        val railDelta = openRail.left + openRail.right - compactRail.left - compactRail.right
+        assertEquals("The card and menu must move together", railDelta.toDouble(), displacement.toDouble(), 1.0)
+        assertEquals("The menu expands by 198 dp", 198.0 * instrumentation.targetContext.resources.displayMetrics.density,
+            displacement.toDouble(), 1.0)
         assertTrue("The catalog did not move with the opening menu", open.left > before.left)
         assertTrue("The first card is underneath the menu", open.left > openRail.right)
         device.pressDPadRight()
@@ -164,7 +172,15 @@ class SidebarNavigationTest {
         assertTrue(device.awaitNode(By.text("Поиск"), 3_000, present = false))
         val (after, _) = awaitMenuLayout { it == compactRail }
         assertEquals(before, after)
+        assertEquals(1, fixture.returns.get())
+        assertEquals(0, fixture.confirmations.get())
         assertEquals("Rail animation must reuse the catalog layout", initialSizes, fixture.catalogSizeChanges.get())
+        device.pressDPadLeft()
+        assertFocused("Рекомендации")
+        device.pressDPadCenter()
+        assertFocused("Body card,", prefix = true)
+        assertEquals(1, fixture.returns.get())
+        assertEquals(1, fixture.confirmations.get())
     }
 
     @Test fun leavingALiveShortcutRestoresContentWithoutSelectingSettings() = withSidebar { _ ->
@@ -324,7 +340,15 @@ class SidebarNavigationTest {
                                 accountName = "Fixture", following = fixture.following.value,
                                 onFocusOwnership = { railOwnsFocus = it },
                                 onChannelFocusChanged = { if (it == null) preview = null },
+                                onReturnToSelected = {
+                                    fixture.returns.incrementAndGet()
+                                    userNavigated = false
+                                    origin = null
+                                    preview = null
+                                    generation++
+                                },
                                 onSelect = { section ->
+                                    fixture.confirmations.incrementAndGet()
                                     userNavigated = false
                                     origin = null
                                     preview = null
@@ -442,6 +466,8 @@ class SidebarNavigationTest {
     }
 
     private inner class Fixture {
+        val returns = AtomicInteger()
+        val confirmations = AtomicInteger()
         val catalogSizeChanges = AtomicInteger()
         val shortActions = AtomicInteger()
         val longActions = AtomicInteger()

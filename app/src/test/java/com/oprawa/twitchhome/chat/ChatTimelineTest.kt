@@ -4,6 +4,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatTimelineTest {
+    @Test fun splitMessagesAndModerationArePublishedInWireOrder() {
+        val frames = IrcFrames()
+        val original = listOf(message("a", "One", "one", "1"))
+        assertTrue(frames.read("@id=b :two!x PRIVMSG #room :прив")!!.isEmpty())
+        assertTrue(frames.read("ет\r")!!.isEmpty())
+        val events = frames.read("\nPING :test\r\n@target-msg-id=a :server CLEARMSG #room :msg\r\n" +
+            "@id=b :two!x PRIVMSG #room :duplicate\r\n@id=c :three!x PRIVMSG #room :more\r\n")!!
+        assertEquals(IrcEvent.Ping("test"), events[1])
+        val next = ChatTimeline.applyFrame(original, events)
+        assertEquals(listOf("привет", "more"), next.map { it.text })
+        assertEquals("a", original.single().id)
+        val cleared = frames.read(":server CLEARCHAT #room\r\n@id=d :four!x PRIVMSG #room :new\r\n")!!
+        assertEquals("d", ChatTimeline.applyFrame(next, cleared).single().id)
+    }
+
+    @Test fun busyRoomKeepsLast150AndStopsAtSocketControlBoundary() {
+        val frames = IrcFrames()
+        val lines = (1..450).joinToString("") { "@id=m$it :one!x PRIVMSG #room :$it\r\n" }
+        val events = frames.read(lines + ":server RECONNECT\r\n:server CLEARCHAT #room\r\n")!!
+        assertEquals(IrcEvent.Reconnect, events.last())
+        val messages = ChatTimeline.applyFrame(emptyList(), events)
+        assertEquals((301..450).map { "m$it" }, messages.map { it.id })
+        assertSame(messages, ChatTimeline.applyFrame(messages, listOf(IrcEvent.Ping("a"))))
+        val reject = frames.read(":server NOTICE * :Login authentication failed\r\n" + lines)!!
+        assertTrue(reject.single() is IrcEvent.Rejected)
+    }
+
+    @Test fun fragmentedFrameCannotExceedSocketLimitOrLeakIntoANewConnection() {
+        val frames = IrcFrames()
+        assertTrue(frames.read("x".repeat(65_535))!!.isEmpty())
+        assertNull(frames.read("xx"))
+        assertEquals(listOf(IrcEvent.RoomState), IrcFrames().read(":server ROOMSTATE #room\r\n"))
+    }
+
     @Test fun retainsAuthorIdAndLoginSeparatelyFromLocalizedDisplayName() {
         val event = IrcParser.parse("@id=m1;user-id=42;display-name=Зритель;color=#AABBCC :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #room :hello") as IrcEvent.Message
         assertEquals("Зритель", event.value.nickname)

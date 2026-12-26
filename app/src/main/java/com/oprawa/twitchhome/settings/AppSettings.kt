@@ -13,6 +13,8 @@ data class ChatStyle(val textSizeSp: Int = 14, val opacity: Float = .65f) {
         opacity = if (opacity.isFinite()) opacity.coerceIn(0f, 1f) else .65f)
 }
 
+internal val controlTimeouts = listOf(1, 3, 5, 10, 0)
+
 data class AppSettings(
     val chatMode: ChatMode = ChatMode.OVERLAY,
     val overlayStyle: ChatStyle = ChatStyle(),
@@ -27,6 +29,8 @@ data class AppSettings(
     val clockPlacement: ClockPlacement = ClockPlacement.VIDEO,
     val previewSoundEnabled: Boolean = false,
     val notificationSoundEnabled: Boolean = false,
+    val skipCommercials: Boolean = true,
+    val controlsSeconds: Int = 3,
 ) {
     val chatEnabled: Boolean get() = chatMode != ChatMode.OFF
     val overlayEnabled: Boolean get() = chatMode == ChatMode.OVERLAY
@@ -45,7 +49,7 @@ data class AppSettings(
         copy(chatMode = if (mode == ChatMode.OFF || mode == chatMode) ChatMode.OFF else mode)
 
     internal fun normalized(): AppSettings = copy(overlayStyle = overlayStyle.normalized(),
-        theaterStyle = theaterStyle.normalized())
+        theaterStyle = theaterStyle.normalized(), controlsSeconds = controlsSeconds.takeIf { it in controlTimeouts } ?: 3)
 }
 
 /** Migration is read-compatible; the first explicit save persists the new independent profiles. */
@@ -72,6 +76,8 @@ internal object SettingsCodec {
             clockPlacement = enumValue<ClockPlacement>(values["clockPlacement"]) ?: ClockPlacement.VIDEO,
             previewSoundEnabled = values["previewSoundEnabled"] as? Boolean ?: false,
             notificationSoundEnabled = values["notificationSoundEnabled"] as? Boolean ?: false,
+            skipCommercials = values["skipCommercials"] as? Boolean ?: true,
+            controlsSeconds = (values["controlsSeconds"] as? Int)?.takeIf { it in controlTimeouts } ?: 3,
         )
     }
 
@@ -84,7 +90,8 @@ internal object SettingsCodec {
             "overlaySize" to safe.overlaySize.name, "cardPreviewEnabled" to safe.cardPreviewEnabled,
             "followNotificationsEnabled" to safe.followNotificationsEnabled,
             "clockStyle" to safe.clockStyle.name, "clockPlacement" to safe.clockPlacement.name,
-            "previewSoundEnabled" to safe.previewSoundEnabled, "notificationSoundEnabled" to safe.notificationSoundEnabled)
+            "previewSoundEnabled" to safe.previewSoundEnabled, "notificationSoundEnabled" to safe.notificationSoundEnabled,
+            "skipCommercials" to safe.skipCommercials, "controlsSeconds" to safe.controlsSeconds)
     }
 
     private inline fun <reified T : Enum<T>> enumValue(value: Any?): T? =

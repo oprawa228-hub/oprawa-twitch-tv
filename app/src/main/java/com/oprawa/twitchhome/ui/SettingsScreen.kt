@@ -93,6 +93,13 @@ fun SettingsScreen(
     val target = editor.previewTarget()
     val page = editor.page
     val current = if (page == SettingsEditorPage.OVERVIEW) editor.overviewFocus else editor.focusedSetting
+    var demoControls by remember(current, settings.controlsSeconds) { androidx.compose.runtime.mutableStateOf(true) }
+    LaunchedEffect(current, settings.controlsSeconds) {
+        if (current == "CONTROLS_TIME" && settings.controlsSeconds > 0) {
+            delay(settings.controlsSeconds * 1_000L)
+            demoControls = false
+        }
+    }
     val title = when (page) {
         SettingsEditorPage.OVERVIEW -> "Настройки"
         SettingsEditorPage.INTERFACE -> "Интерфейс"
@@ -141,14 +148,26 @@ fun SettingsScreen(
             }
             Column(Modifier.weight(if(wideText) .54f else .585f).fillMaxHeight()) {
                 SettingsExampleStage(
-                    exposeBanner = target == SettingsPreviewTarget.NOTIFICATIONS && settings.followNotificationsEnabled
+                    exposeBanner = (target == SettingsPreviewTarget.NOTIFICATIONS && settings.followNotificationsEnabled) ||
+                        (target == SettingsPreviewTarget.BREAKS && settings.skipCommercials)
                 ) {
                     when (target) {
                         SettingsPreviewTarget.ACCOUNT -> AccountSettingsPreview(accountDisplayName, accountProfile?.avatarUrl)
                         SettingsPreviewTarget.ABOUT -> BrandPreview()
                         SettingsPreviewTarget.CATALOG -> CatalogSettingsPreview(settings)
+                        SettingsPreviewTarget.BREAKS -> {
+                            Box(Modifier.fillMaxSize().clearAndSetSemantics { }) {
+                                SettingsPreview(profile, showControls = false)
+                            }
+                            if (settings.skipCommercials) {
+                                val width = if (profile.theaterEnabled) 1f - ChatLayout.theaterWidthFraction else 1f
+                                Box(Modifier.fillMaxWidth(width).align(Alignment.CenterStart),
+                                    contentAlignment = Alignment.Center) { BreakNotice() }
+                            }
+                        }
                         SettingsPreviewTarget.NOTIFICATIONS -> NotificationSettingsPreview(settings)
-                        else -> SettingsPreview(profile, showControls = current == "CHAT_MODE" || current == "VIEWING")
+                        else -> SettingsPreview(profile, showControls = current == "CHAT_MODE" || current == "VIEWING" ||
+                            (current == "CONTROLS_TIME" && demoControls))
                     }
                 }
                 val desc = previewDescription(target, current, profile, accountDisplayName)
@@ -184,6 +203,9 @@ private fun previewDescription(target: SettingsPreviewTarget, key: String?, s: A
             } else "Предпросмотр трансляций, анимации и часы на главной и в плеере.")
         SettingsPreviewTarget.ANIMATIONS -> Description("Анимации", enabledLabel(s.animationsEnabled),
             "Посмотрите, как появляются сообщения в чате. Без анимаций пример останется неподвижным.")
+        SettingsPreviewTarget.BREAKS -> Description("Пропуск рекламы", enabledLabel(s.skipCommercials),
+            if (s.skipCommercials) "Пропускаем отмеченные Twitch вставки. Если продолжения ещё нет, подождём без звука и вернёмся в эфир автоматически."
+            else "В эфире и предпросмотре показываем все вставки Twitch со звуком, если он включён.")
         SettingsPreviewTarget.CLOCK -> Description("Часы", if (s.showClock) clockStyleLabel(s.clockStyle) else "Скрыты",
             when {
                 !s.showClock -> "Включите часы для просмотра стиля и положения."
@@ -193,7 +215,10 @@ private fun previewDescription(target: SettingsPreviewTarget, key: String?, s: A
         SettingsPreviewTarget.NOTIFICATIONS -> Description("Уведомления", enabledLabel(s.followNotificationsEnabled),
             if (s.followNotificationsEnabled) "В плеере появится сообщение о старте эфира подписки. Нужен вход в Twitch."
             else "Уведомления скрыты. Звук сработает только при включённых уведомлениях.")
-        SettingsPreviewTarget.VIEWING -> Description("Режим чата", chatModeLabel(s.chatMode),
+        SettingsPreviewTarget.VIEWING -> if (key == "CONTROLS_TIME")
+            Description("Скрывать кнопки", controlsTimeLabel(s.controlsSeconds),
+                "Таймер работает только во время просмотра. На паузе, в меню и при перемотке кнопки остаются на экране.")
+        else Description("Режим чата", chatModeLabel(s.chatMode),
             "Чат поверх видео или в боковой колонке. Настройки оформления хранятся отдельно.")
         SettingsPreviewTarget.OVERLAY, SettingsPreviewTarget.THEATER -> {
             val selection = SettingsChoice.entries.find { it.name == key }?.let { SettingsSelection(s, s.chatMode, it) }
@@ -348,7 +373,10 @@ private fun SettingsPreview(settings:AppSettings, showControls:Boolean) {
             Box(Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f/9f)) { BackgroundFrame() }
             if (settings.clockPlacement == ClockPlacement.VIDEO || !settings.chatEnabled)
                 TvClock(settings, Modifier.align(Alignment.TopEnd).padding(ChatLayout.inset))
-            if (showControls) PreviewHud(settings, Modifier.align(Alignment.BottomCenter))
+            if (showControls) {
+                Box(Modifier.fillMaxSize().playbackShade())
+                PreviewHud(settings, Modifier.align(Alignment.BottomCenter))
+            }
             if (settings.overlayEnabled) {
                 val inset = ChatLayout.inset
                 BoxWithConstraints(Modifier.fillMaxSize().padding(start = inset, end = inset,
@@ -380,37 +408,37 @@ private fun SettingsPreview(settings:AppSettings, showControls:Boolean) {
 
 @Composable
 private fun PreviewHud(s:AppSettings, modifier:Modifier) {
-    Column(modifier.padding(horizontal=35.dp, vertical=25.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("gearshift  ·  Forza Horizon 5", color=TvColors.Text, fontSize=16.sp)
-        Text("Дрифт до рассвета", color=TvColors.Text, fontWeight=FontWeight.Bold, fontSize=26.sp)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text("1:15:24", color=TvColors.Text, fontSize=15.sp)
-            Box(Modifier.weight(1f).height(4.dp).background(TvColors.Accent,CircleShape))
-            Text("12,4 тыс.", color=TvColors.Text,fontSize=15.sp)
+    val size = if (s.theaterEnabled) 39.dp else 44.dp
+    val capsule = Modifier.background(Color(0xD4111215), CircleShape).padding(5.dp)
+    @Composable fun button(glyph: PlayerGlyph, active: Boolean = false, badge: String? = null) {
+        PlayerAction("", icon = glyph, active = active, iconSize = size, badge = badge, displayOnly = true) {}
+    }
+    Column(modifier.padding(horizontal = if (s.theaterEnabled) 28.dp else 38.dp).padding(bottom = 8.dp)) {
+        Text("gearshift  ·  Forza Horizon 5", color=TvColors.Text, fontSize=17.sp)
+        Text("Дрифт до рассвета", color=TvColors.Text, fontWeight=FontWeight.Bold, fontSize=26.sp, modifier=Modifier.padding(top=7.dp))
+        LiveProgress(12_400, true)
+        Box(Modifier.fillMaxWidth().padding(top=12.dp)) {
+            Row(capsule.align(Alignment.CenterStart),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                button(PlayerGlyph.CHANNEL)
+                button(PlayerGlyph.CLOCK)
+                button(PlayerGlyph.CHAT,s.overlayEnabled)
+                button(PlayerGlyph.THEATER,s.theaterEnabled)
+            }
+            PlayerAction("", Modifier.align(Alignment.Center), icon=PlayerGlyph.PAUSE, prominent=true, displayOnly=true) {}
+            Row(capsule.align(Alignment.CenterEnd),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                button(PlayerGlyph.QUALITY, badge="Авто")
+                button(PlayerGlyph.SOUND)
+                button(PlayerGlyph.SETTINGS)
+            }
         }
-        Box(Modifier.fillMaxWidth()) {
-            Row(Modifier.align(Alignment.CenterStart),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                PreviewButton(PlayerGlyph.CHANNEL)
-                PreviewButton(PlayerGlyph.CHAT,s.overlayEnabled)
-                PreviewButton(PlayerGlyph.THEATER,s.theaterEnabled)
-            }
-            Box(Modifier.size(56.dp).background(TvColors.Text,CircleShape).align(Alignment.Center), contentAlignment=Alignment.Center) {
-                PlayerGlyph(PlayerGlyph.PAUSE,TvColors.Background)
-            }
-            Row(Modifier.align(Alignment.CenterEnd),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                PreviewButton(PlayerGlyph.QUALITY)
-                PreviewButton(PlayerGlyph.SOUND)
-                PreviewButton(PlayerGlyph.SETTINGS)
-            }
-        }
+        Text("Пауза", modifier=Modifier.align(Alignment.CenterHorizontally).padding(top=4.dp).heightIn(min=20.dp),
+            color=TvColors.Text, fontSize=14.sp)
     }
 }
 
 @Composable
-private fun PreviewButton(glyph:PlayerGlyph,active:Boolean=false) {
-    Box(Modifier.size(44.dp).background(if(active)TvColors.Accent else TvColors.Raised,CircleShape),contentAlignment=Alignment.Center){
-        PlayerGlyph(glyph,TvColors.Text)
-    }
+private fun PreviewButton(glyph: PlayerGlyph) {
+    PlayerAction("", icon = glyph, displayOnly = true) {}
 }
 
 @Composable

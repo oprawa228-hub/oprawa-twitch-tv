@@ -1,7 +1,8 @@
 package com.oprawa.twitchhome.playback
 
-/** One bounded grace period for a full Twitch preroll snapshot followed by a shorter,
- * demonstrably growing snapshot at the same sequence. Does not edit or replace snapshots.
+/** A bounded wait for an explicitly marked commercial tail, or for a full Twitch preroll
+ * snapshot followed by a shorter, demonstrably growing snapshot at the same sequence.
+ * Neither path changes media, sequence numbers or the tracker's network retry policy.
  */
 internal class LivePlaylistProgressGuard {
     private var sequence = Long.MIN_VALUE
@@ -15,9 +16,17 @@ internal class LivePlaylistProgressGuard {
     private var lastProgressMs = 0L
     private var progressSeen = false
     private var freshnessMs = 0L
+    private var podStartedAtMs: Long? = null
+    private var podBudgetMs = 0L
 
     @Synchronized fun observe(sequence: Long, segments: Int, durationMs: Long, targetMs: Long,
-        startAtZero: Boolean, commercialMetadata: Boolean, ended: Boolean, nowMs: Long) {
+        startAtZero: Boolean, commercialMetadata: Boolean, ended: Boolean, nowMs: Long,
+        markedTailMs: Long = 0L) {
+        // A 16 s pod delivered up front can outlast the tracker's 3.5 × 2 s
+        // deadline. Repeated polls must not slide this deadline into the future.
+        podBudgetMs = if (ended || segments <= 0 || markedTailMs > durationMs) 0L
+            else TwitchBreaks.stationaryBudgetMs(markedTailMs, targetMs)
+        podStartedAtMs = if (podBudgetMs == 0L) null else podStartedAtMs ?: nowMs
         val eligible = startAtZero && commercialMetadata && !ended && targetMs > 0 && segments > 0
         if (this.sequence != sequence) {
             this.sequence = sequence
@@ -53,6 +62,7 @@ internal class LivePlaylistProgressGuard {
     }
 
     @Synchronized fun shouldDefer(nowMs: Long): Boolean {
+        podStartedAtMs?.let { if (nowMs - it in 0 until podBudgetMs) return true }
         val began = beganMs ?: return false
         return progressSeen && nowMs >= began && nowMs - began < 60_000 &&
             nowMs >= lastProgressMs && nowMs - lastProgressMs <= freshnessMs

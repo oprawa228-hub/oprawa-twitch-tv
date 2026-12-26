@@ -1,5 +1,10 @@
 package com.oprawa.twitchhome.ui
 
+import androidx.compose.animation.core.tween
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.oprawa.twitchhome.chat.ChatClient
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.transform
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,11 +57,21 @@ object ChatLayout {
     }
 }
 
+/** Consume snapshots only while the panel is visible. The IRC client still processes
+ * every message and moderation event, even when many arrive in the same frame. */
+@Composable
+internal fun LiveChatPanel(chat: ChatClient, settings: AppSettings) {
+    val snapshots = remember(chat) { chat.messages.transform { emit(it); delay(125) } }
+    val messages = snapshots.collectAsStateWithLifecycle(initialValue = emptyList())
+    val status = chat.status.collectAsStateWithLifecycle()
+    ChatPanel(messages.value, settings, status = status.value)
+}
+
 @Composable
 fun ChatPanel(messages: List<ChatMessage>, settings: AppSettings, modifier: Modifier = Modifier, status: String = "") {
     val shown = remember(messages) { messages.takeLast(100) }
     val state = rememberLazyListState()
-    LaunchedEffect(shown.lastOrNull()?.id) {
+    LaunchedEffect(shown.lastOrNull()?.id, settings.chatTextSizeSp, settings.chatMode, settings.overlaySize) {
         if (shown.isNotEmpty()) state.scrollToItem(shown.lastIndex)
     }
     val theater = settings.theaterEnabled
@@ -91,12 +106,14 @@ fun ChatPanel(messages: List<ChatMessage>, settings: AppSettings, modifier: Modi
                     val nickColor = remember(message.color) {
                         Color(ChatColor.readable(message.color))
                     }
-                    Text(buildAnnotatedString {
+                    val line = remember(message) { buildAnnotatedString {
                         withStyle(SpanStyle(color = nickColor, fontWeight = FontWeight.Bold)) {
                             append(message.nickname); append("  ")
                         }
                         append(message.text)
-                    }, modifier = if (settings.animationsEnabled) Modifier.animateItem() else Modifier,
+                    } }
+                    Text(line, modifier = if (settings.animationsEnabled) Modifier.animateItem(
+                        fadeInSpec = tween(110), placementSpec = null, fadeOutSpec = null) else Modifier,
                         style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 1f), 3f)),
                         color = TvColors.Text, fontSize = settings.chatTextSizeSp.sp,
                         lineHeight = (settings.chatTextSizeSp * 1.35f).sp)

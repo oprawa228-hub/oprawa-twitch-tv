@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.oprawa.twitchhome.data.Category
+import com.oprawa.twitchhome.data.LiveSource
 import com.oprawa.twitchhome.data.Channel
 import com.oprawa.twitchhome.data.SearchCatalogType
 import com.oprawa.twitchhome.data.Video
@@ -117,7 +118,7 @@ fun CatalogScreen(
     allowFocusRestore: Boolean = true,
     previewEnabled: Boolean = true,
     previewSoundEnabled: Boolean = false,
-    resolvePreview: (suspend (Channel) -> String)? = null,
+    resolvePreview: (suspend (Channel) -> LiveSource)? = null,
     searchFailures: Set<SearchCatalogType> = emptySet(),
     onSearchRetry: () -> Unit = onRetry,
     searchFallbackFocus: FocusRequester? = null,
@@ -226,6 +227,7 @@ fun CatalogScreen(
     }
     val entries = remember(sections) { sections.singleOrNull() ?: sections.flatten() }
     val keys = remember(entries) { entries.map { it.key } }
+    val posters = remember(entries) { entries.map { it.image } }
     val posterGrid = sections.all { it.isEmpty() || it.first().kind == CatalogKind.Category }
     val channelGrid = sections.all { it.isEmpty() || it.first().kind == CatalogKind.Channel }
     val state = rememberLazyGridState()
@@ -238,7 +240,8 @@ fun CatalogScreen(
     }
     val requesterCache = remember { mutableMapOf<String, FocusRequester>() }
     val requesters = remember(keys) {
-        requesterCache.apply { keys.forEach { getOrPut(it) { FocusRequester() } } }
+        requesterCache.keys.retainAll(keys.toSet())
+        keys.associateWith { key -> requesterCache.getOrPut(key) { FocusRequester() } }
     }
     val emptyRequester = remember { FocusRequester() }
     val retryVisible by rememberUpdatedState(searchError != null || (channelHeader != null && error != null))
@@ -394,6 +397,29 @@ fun CatalogScreen(
             val imageHeight = if (channelGrid && !largeText && maxHeight >= 400.dp)
                 minOf(naturalImageHeight, ((maxHeight - 24.dp) / 2 - channelMetadataHeight).coerceAtLeast(104.dp))
                 else naturalImageHeight
+            val density = LocalDensity.current
+            CatalogPrefetch(state, keys, posters, columns, with(density) { thumbnailWidth.roundToPx() },
+                with(density) { imageHeight.roundToPx() }, allowFocusRestore)
+            var pendingDown by remember(revision, columns, searchFilter) { mutableStateOf<String?>(null) }
+            val pending = pendingDown
+            if (pending != null) LaunchedEffect(pending, keys, busy, error, hasMore, allowFocusRestore, focusedEntryKey) {
+                if (!allowFocusRestore || focusedEntryKey != pending || error != null) {
+                    pendingDown = null
+                    return@LaunchedEffect
+                }
+                val target = pendingRowTarget(keys.indexOf(pending), keys.size, columns)
+                if (target != null) {
+                    val key = keys[target]
+                    if (state.layoutInfo.visibleItemsInfo.none { it.key == key }) {
+                        state.scrollToItem((target - columns).coerceAtLeast(0))
+                        withFrameNanos { }
+                        if (state.layoutInfo.visibleItemsInfo.none { it.key == key }) state.scrollToItem(target)
+                    }
+                    withFrameNanos { }
+                    if (focusedEntryKey == pending && mayRestoreFocus) requesters[key]?.requestFocus()
+                    pendingDown = null
+                } else if (!hasMore && !busy) pendingDown = null
+            }
             LazyVerticalGrid(columns = GridCells.Fixed(columns), state = state,
                 contentPadding = PaddingValues(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -415,7 +441,17 @@ fun CatalogScreen(
                             image = it.imageUrl, description = it.title,
                             category = videoDate(it).ifBlank { "Последняя запись" }) } ?: entry
                         CatalogCard(card, imageHeight, requesters.getValue(entry.key), onFocused,
-                            preview?.takeIf { "channel:${it.channelId}" == entry.key }, motion) { hasFocus ->
+                            preview?.takeIf { "channel:${it.channelId}" == entry.key }, motion,
+                            waitForRow = if (!hasMore || error != null || showSections) null else ({
+                                val index = keys.indexOf(entry.key)
+                                if (index >= 0 && index / columns == keys.lastIndex / columns) {
+                                    if (pendingDown == null) {
+                                        pendingDown = entry.key
+                                        if (!busy) loadNext()
+                                    }
+                                    true
+                                } else false
+                            })) { hasFocus ->
                             if (hasFocus) focusedEntryKey = entry.key
                             else if (focusedEntryKey == entry.key) focusedEntryKey = null
                         }
@@ -441,7 +477,8 @@ fun CatalogScreen(
 
 @Composable
 private fun CatalogCard(entry: CatalogEntry, imageHeight: Dp, requester: FocusRequester,
-    onFocused: (String) -> Unit, preview: CatalogPreview?, animationsEnabled: Boolean, onFocusState: (Boolean) -> Unit) {
+    onFocused: (String) -> Unit, preview: CatalogPreview?, animationsEnabled: Boolean,
+    waitForRow: (() -> Boolean)?, onFocusState: (Boolean) -> Unit) {
     var focused by remember { mutableStateOf(false) }
     var longActivated by remember { mutableStateOf(false) }
     val current by rememberUpdatedState(entry)
@@ -455,6 +492,8 @@ private fun CatalogCard(entry: CatalogEntry, imageHeight: Dp, requester: FocusRe
         }
         .onPreviewKeyEvent { event ->
             val key = event.nativeKeyEvent
+            if (key.keyCode == AndroidKeyEvent.KEYCODE_DPAD_DOWN && key.action == AndroidKeyEvent.ACTION_DOWN &&
+                waitForRow?.invoke() == true) return@onPreviewKeyEvent true
             if (key.keyCode !in setOf(AndroidKeyEvent.KEYCODE_DPAD_CENTER,
                     AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER)) false
             else {

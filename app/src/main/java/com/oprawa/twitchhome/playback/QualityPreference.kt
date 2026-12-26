@@ -62,6 +62,7 @@ internal class QualityPreference {
 internal data class QualityRecoveryPlan(val state: PlaybackState, val seekPositionMs: Long?)
 
 internal fun qualityRecoveryPlan(previous: PlaybackState, selectedId: String? = previous.selectedQualityId): QualityRecoveryPlan = QualityRecoveryPlan(
-    previous.copy(status = PlaybackStatus.Buffering, error = null, isPlaying = false, selectedQualityId = selectedId),
+    previous.copy(status = PlaybackStatus.Buffering, error = null, liveUrlRejected = false,
+        isPlaying = false, selectedQualityId = selectedId),
     if (previous.isLive) null else previous.positionMs.coerceAtLeast(0),
 )

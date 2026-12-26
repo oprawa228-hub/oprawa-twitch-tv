@@ -7,6 +7,7 @@ package com.oprawa.twitchhome.ui
  * player. A second confirmation then has no target, so repeated OK events cannot seek twice.
  * No playback operation (including pause or resume) is needed to create or cancel a preview.
  */
+@ConsistentCopyVisibility
 data class SeekDraft private constructor(val targetMs: Long?, val durationMs: Long) {
     constructor() : this(null, 0)
 
@@ -28,7 +29,8 @@ data class SeekDraft private constructor(val targetMs: Long?, val durationMs: Lo
         val current = targetMs ?: return this
         val step = when {
             heldMs >= 4_000 -> 60_000L
-            heldMs >= 1_500 -> 30_000L
+            heldMs >= 2_400 -> 30_000L
+            heldMs >= 1_300 -> 20_000L
             else -> 10_000L
         }
         val target = when {

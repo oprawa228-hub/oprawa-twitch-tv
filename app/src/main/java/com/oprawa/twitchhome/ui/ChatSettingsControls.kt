@@ -20,6 +20,7 @@ import com.oprawa.twitchhome.settings.AppSettings
 import com.oprawa.twitchhome.settings.ChatMode
 import com.oprawa.twitchhome.settings.ClockPlacement
 import com.oprawa.twitchhome.settings.ClockStyle
+import com.oprawa.twitchhome.settings.controlTimeouts
 
 @Composable
 internal fun ChatSettingsControls(
@@ -101,6 +102,14 @@ internal fun ChatSettingsControls(
                 }
                 Link("OVERLAY", "Поверх видео", summary = overlaySizeLabel(settings.overlaySize)) { state.open(SettingsEditorPage.OVERLAY) }
                 Link("THEATER", "Кинотеатр", summary = textSizeLabel(settings.theaterStyle.textSizeSp)) { state.open(SettingsEditorPage.THEATER) }
+                if (onCloseProfile == null) Toggle("SKIP_BREAKS", "Пропуск рекламы", settings.skipCommercials) {
+                    onChange(settings.copy(skipCommercials = !settings.skipCommercials))
+                }
+                if (onCloseProfile == null) Parameter("CONTROLS_TIME", "Скрывать кнопки",
+                    controlsTimeLabel(settings.controlsSeconds)) { delta ->
+                    val next = (controlTimeouts.indexOf(settings.controlsSeconds) + delta).mod(controlTimeouts.size)
+                    onChange(settings.copy(controlsSeconds = controlTimeouts[next]))
+                }
             }
             SettingsEditorPage.OVERLAY, SettingsEditorPage.THEATER -> {
                 val mode = if (state.page == SettingsEditorPage.OVERLAY) ChatMode.OVERLAY else ChatMode.THEATER
@@ -163,6 +172,8 @@ private fun SettingsSectionTitle(title: String) {
 }
 
 internal fun enabledLabel(enabled: Boolean) = if (enabled) "Вкл." else "Выкл."
+
+internal fun controlsTimeLabel(seconds: Int) = if (seconds == 0) "Никогда" else "Через $seconds с"
 
 internal fun chatModeLabel(mode: ChatMode) = when (mode) {
     ChatMode.OFF -> "Без чата"

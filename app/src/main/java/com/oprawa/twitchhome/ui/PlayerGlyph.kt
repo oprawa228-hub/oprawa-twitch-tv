@@ -25,7 +25,7 @@ import androidx.tv.material3.Text
 import kotlin.math.cos
 import kotlin.math.sin
 
-internal enum class PlayerGlyph { PLAY, PAUSE, BACK, FORWARD, QUALITY, CHAT, THEATER, CLOCK, VIEWERS, SETTINGS, CHANNEL, MUTE, SOUND }
+internal enum class PlayerGlyph { PLAY, PAUSE, BACK, FORWARD, QUALITY, SPEED, CHAT, THEATER, CLOCK, VIEWERS, SETTINGS, CHANNEL, MUTE, SOUND }
 
 /** Offline optical 24-unit family. Labels belong to the surrounding focusable button. */
 @Composable
@@ -39,6 +39,12 @@ internal fun PlayerGlyph(kind: PlayerGlyph, color: Color, large: Boolean = false
             fun line(x: Float, y: Float, x2: Float, y2: Float) =
                 drawLine(color, Offset(x,y), Offset(x2,y2), 1.8f, StrokeCap.Round)
             when (kind) {
+                PlayerGlyph.SPEED -> {
+                    drawArc(color, 145f, 250f, false, Offset(2.5f, 3.5f), Size(19f, 19f),
+                        style = Stroke(1.9f, cap = StrokeCap.Round))
+                    line(12f, 13f, 17f, 8f)
+                    drawCircle(color, 1.8f, Offset(12f, 13f))
+                }
                 PlayerGlyph.PLAY -> drawPath(Path().apply {
                     moveTo(6.5f, 5.3f)
                     quadraticTo(6.5f, 3.2f, 8.3f, 4.3f)

@@ -27,16 +27,18 @@ class SeekDraftTest {
 
     @Test fun accelerationUsesCurrentPressDurationAndResetsOnNewPress() {
         var draft = SeekDraft().begin(0, 900_000)
-        draft = draft.move(1, 1_499)
+        draft = draft.move(1, 1_299)
         assertEquals(10_000L, draft.targetMs)
-        draft = draft.move(1, 1_500)
-        assertEquals(40_000L, draft.targetMs)
-        draft = draft.move(1, 3_999)
-        assertEquals(70_000L, draft.targetMs)
+        draft = draft.move(1, 1_300)
+        assertEquals(30_000L, draft.targetMs)
+        draft = draft.move(1, 2_399)
+        assertEquals(50_000L, draft.targetMs)
+        draft = draft.move(1, 2_400)
+        assertEquals(80_000L, draft.targetMs)
         draft = draft.move(1, 4_000)
-        assertEquals(130_000L, draft.targetMs)
+        assertEquals(140_000L, draft.targetMs)
         draft = draft.move(-1, 0)
-        assertEquals(120_000L, draft.targetMs)
+        assertEquals(130_000L, draft.targetMs)
     }
 
     @Test fun seekingClampsToBothEndsIncludingVeryShortClips() {

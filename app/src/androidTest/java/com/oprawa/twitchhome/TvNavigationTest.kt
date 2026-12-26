@@ -135,6 +135,35 @@ class TvNavigationTest {
             targetOrAncestorHasFocus(field))
     }
 
+    @Test fun breakPreviewAndControlTimeoutFollowDpadAndPersistIndependently() {
+        val initial = savedSettings()
+        openSettings()
+        openEditorPage("Плеер")
+        focusDescription("Пропуск рекламы")
+        val notice = By.text("Эфир продолжится автоматически")
+        assertTrue(device.awaitNode(notice, 3_000, present = initial.skipCommercials))
+        if (initial.skipCommercials) device.pressDPadLeft() else device.pressDPadRight()
+        awaitStableFocus()
+        assertEquals(!initial.skipCommercials, savedSettings().skipCommercials)
+        assertTrue(device.awaitNode(notice, 3_000, present = !initial.skipCommercials))
+        if (initial.skipCommercials) device.pressDPadRight() else device.pressDPadLeft()
+        assertTrue(device.awaitNode(notice, 3_000, present = initial.skipCommercials))
+        focusDescription("Скрывать кнопки")
+        device.pressDPadRight()
+        awaitStableFocus()
+        val changed = savedSettings()
+        assertTrue(changed.controlsSeconds != initial.controlsSeconds)
+        assertEquals(initial.copy(controlsSeconds = changed.controlsSeconds), changed)
+        device.pressBack()
+        awaitStableFocus()
+        assertEquals(changed, savedSettings())
+        openEditorPage("Плеер")
+        focusDescription("Скрывать кнопки")
+        device.pressDPadLeft()
+        awaitStableFocus()
+        assertEquals(initial, savedSettings())
+    }
+
     @Test fun previewModeChangesImmediatelyAndBackKeepsIt() {
         val before = savedSettings()
         openSettings()

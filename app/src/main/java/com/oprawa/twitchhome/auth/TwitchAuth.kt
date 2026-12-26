@@ -61,8 +61,12 @@ class AuthException(message: String) : Exception(message)
 /** Official public-client Device Code Flow. No secret or private web token required. */
 class TwitchAuth(context: Context, private val clientId: String) {
     private val vault = TokenVault(context.applicationContext)
-    private val client = OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+    // The guest catalog never uses the account transport. The first caller and
+    // final cleanup both run on IO, outside the activity's first frame.
+    private val client by lazy {
+        OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val gate = Any()

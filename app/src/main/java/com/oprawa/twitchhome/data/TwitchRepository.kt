@@ -28,13 +28,10 @@ import kotlin.coroutines.EmptyCoroutineContext
  * The standard resolver is anonymous. Account playback is limited to the local test build.
  * Returned media URLs are short-lived capabilities: never persist or log them.
  */
-class TwitchRepository(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
-        .build(),
-) {
+class TwitchRepository(client: OkHttpClient? = null) {
+    // Transport setup (including Android TLS providers) belongs on the request
+    // dispatcher, not in the first Compose frame. Do not retain activity state.
+    private val http by lazy { client ?: publicHttp }
     suspend fun streams(categoryId: String? = null): List<Channel> {
         val data = if (categoryId == null) {
             gql("{ streams(first:30) { edges { node { $STREAM_FIELDS } } } }")
@@ -155,7 +152,7 @@ class TwitchRepository(
 
     internal suspend fun resolveLegacyLive(login: String, session: StoredSession): String = withContext(Dispatchers.IO) {
         val request = LegacyLiveAccess.request(login, session, BuildConfig.LEGACY_TV_CLIENT_ID.isNotEmpty(), BuildConfig.LEGACY_TV_CLIENT_ID)
-        val direct = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val direct = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
         val url = LegacyLiveAccess.masterUrl(login, direct.newCall(request).awaitBody(), session.userId)
         Log.i("TwitchPlayback", "legacy_source_resolved account_match=true")
         url
@@ -199,7 +196,7 @@ class TwitchRepository(
             .toRequestBody("application/json; charset=utf-8".toMediaType())
         val request = Request.Builder().url("https://gql.twitch.tv/gql")
             .header("Client-ID", WEB_CLIENT_ID).post(body).build()
-        parse(client.newCall(request).awaitBody())
+        parse(http.newCall(request).awaitBody())
     }
 
     private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
@@ -236,6 +233,10 @@ class TwitchRepository(
     }
 
     private companion object {
+        val publicHttp by lazy {
+            OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+        }
         // Twitch website identifier, public in upstream Streamlink; not our OAuth client.
         const val WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
         const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024

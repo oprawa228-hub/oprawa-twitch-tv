@@ -25,11 +25,14 @@ import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistTracker
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import com.oprawa.twitchhome.data.VideoVariant
+import com.oprawa.twitchhome.data.LiveSource
 import com.oprawa.twitchhome.data.VodPlaybackSpeed
 import com.oprawa.twitchhome.BuildConfig
 import kotlinx.coroutines.CoroutineScope
@@ -71,13 +74,17 @@ data class PlaybackState(
     val droppedFrames: Int = 0,
     val playbackSpeed: Float = 1f,
     val vodAccess: VodAccess? = null,
+    val waitingForLive: Boolean = false,
+    val canCatchUp: Boolean = false,
+    val liveUrlRejected: Boolean = false,
 ) {
     val showPauseAction: Boolean get() = playWhenReady && status != PlaybackStatus.Ended
 }
 
 /** One owner per viewing session. All public operations run on the Android main thread. */
 @OptIn(UnstableApi::class)
-class PlaybackSession internal constructor(context: Context, dataSourceFactory: DataSource.Factory? = null) {
+class PlaybackSession internal constructor(context: Context, dataSourceFactory: DataSource.Factory? = null,
+    skipCommercials: Boolean = true) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(PlaybackState())
     private var progressJob: Job? = null
@@ -88,12 +95,20 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
     private var savedPositionMs = 0L
     private var startedAtMs = 0L
     private var recoveredLiveWindow = false
+    private var liveFinished = false
     private var bufferingStartedAtMs = 0L
     private val metrics = PlaybackMetrics()
     private var progressiveSources: List<VideoVariant> = emptyList()
     private val qualityPreference = QualityPreference()
     private val hlsDiagnostics = HlsPlaybackDiagnostics()
     private val liveSourceRecovery = LiveSourceRecovery()
+    private val liveLinkRecovery = LiveSourceRecovery()
+    private val liveBreak = LiveBreakPlayback()
+    private val expiredWindow = ExpiredLiveWindow()
+    private val health = LivePlaybackHealth()
+    private var autoHeightLimit = Int.MAX_VALUE
+    private var decoderProbeUsed = false
+    private val liveWindow = Timeline.Window()
     private var sourceRecoveryJob: Job? = null
     private var pendingSourceRecoveryItem: MediaItem? = null
     private val observeStuck60s = BuildConfig.DEBUG && context.getSharedPreferences("playback-diagnostics", Context.MODE_PRIVATE)
@@ -117,12 +132,31 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
     }.build()
     private val playbackDataSource = dataSourceFactory ?: OkHttpDataSource.Factory(http)
     private val playbackMediaSourceFactory = DefaultMediaSourceFactory(context.applicationContext)
-        .setDataSourceFactory(playbackDataSource).let { default -> LiveHlsSourceFactory(default, playbackDataSource, debugHls, observeStuck60s) }
+        .setDataSourceFactory(playbackDataSource).let { default ->
+            LiveHlsSourceFactory(default, playbackDataSource, debugHls, observeStuck60s, skipCommercials)
+        }
     private val renderers = DefaultRenderersFactory(context.applicationContext).apply {
         setMediaCodecSelector(AvcResolutionCompatibility.selector(includeSoftwareProbe = recreateSoftwareAvc))
+        setEnableDecoderFallback(true)
     }
     val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext, renderers)
         .setMediaSourceFactory(playbackMediaSourceFactory)
+        .setLoadControl(object : DefaultLoadControl() {
+            private val window = Timeline.Window()
+            override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+                if (!liveBreak.readyToStart()) return false
+                if (!super.shouldStartPlayback(parameters)) return false
+                // A Twitch window may publish one 2s chunk, then wait 5s to refresh.
+                // Don't flash the first frames only to stop immediately afterwards.
+                if (parameters.targetLiveOffsetUs == C.TIME_UNSET || parameters.timeline.windowCount != 1)
+                    return true
+                parameters.timeline.getWindow(0, window)
+                if (!window.isDynamic || window.mediaItem.liveConfiguration.minPlaybackSpeed == C.RATE_UNSET)
+                    return true
+                val minimum = if (parameters.rebuffering) 3_500_000L else 2_500_000L
+                return parameters.bufferedDurationUs >= minOf(minimum, parameters.targetLiveOffsetUs / 2)
+            }
+        })
         .build().apply {
             setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -143,6 +177,12 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) { publish() }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val current = mutableState.value
+            if (playbackState == Player.STATE_ENDED && current.isLive &&
+                player.currentMediaItem?.mediaId == current.mediaId) liveFinished = true
+        }
 
         override fun onTracksChanged(tracks: Tracks) {
             // A queued callback from a replaced item must not restore its TrackGroup.
@@ -171,23 +211,22 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
                 if (uri != null) debugHls?.error(uri, player.currentManifest as? HlsManifest)
             }
             val failedItem = player.currentMediaItem
-            if (liveSourceRecovery.claim(mutableState.value.isLive, playlistFailure,
-                    foreground = !backgrounded, hasItem = failedItem != null)) {
-                mutableState.value = mutableState.value.copy(status = PlaybackStatus.Buffering,
-                    isPlaying = false, error = null)
-                sourceRecoveryJob?.cancel()
-                pendingSourceRecoveryItem = failedItem
-                sourceRecoveryJob = scope.launch {
-                    delay(1_000)
-                    if (released || backgrounded || player.currentMediaItem != failedItem) return@launch
-                    // Read at execution time: PAUSE during the delay must win over recovery.
-                    restartLiveSource(requireNotNull(failedItem), player.playWhenReady)
-                }
-                return
+            val httpFailure = playbackErrorCauses(error)
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+            val temporaryNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                httpFailure?.responseCode in 500..504
+            if (pendingSourceRecoveryItem != null) {
+                if (playlistFailure || temporaryNetworkError) return
+                cancelPendingRepair()
             }
+            if ((playlistFailure || temporaryNetworkError) && scheduleRepair(failedItem)) return
             if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
                 mutableState.value.isLive && !recoveredLiveWindow) {
                 recoveredLiveWindow = true
+                // The rendition expired, not the manifest URL. Refresh the moving
+                // playlist in this session rather than requesting a new preroll.
+                (failedItem?.localConfiguration?.tag as? LiveSource)?.offer()
                 metrics.markPreparation(BufferingReason.RECOVERY, SystemClock.elapsedRealtime())
                 player.seekToDefaultPosition()
                 player.prepare()
@@ -206,13 +245,14 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
                     "Не удалось декодировать видео на этом устройстве."
                 else -> "Воспроизведение прервано (код ${error.errorCode})."
             }
-            val httpFailure = playbackErrorCauses(error)
-                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
             val access = httpFailure?.let {
                 vodAccessFailure(mutableState.value.mediaId, it.responseCode, it.responseBody)
             }
             mutableState.value = mutableState.value.copy(status = PlaybackStatus.Error,
-                isPlaying = false, error = message, vodAccess = access)
+                isPlaying = false, error = message, vodAccess = access, waitingForLive = false,
+                liveUrlRejected = httpFailure != null && liveLinkRecovery.claim(mutableState.value.isLive,
+                    shouldRenewLiveLink(httpFailure.responseCode, httpFailure.responseBody),
+                    !backgrounded && !released, failedItem != null))
         }
     }
 
@@ -317,7 +357,8 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
 
     fun play(url: String, mediaId: String, isLive: Boolean, startPositionMs: Long = 0,
         requestStartedAtMs: Long = SystemClock.elapsedRealtime(),
-        progressiveVariants: List<VideoVariant> = emptyList(), initialPlayWhenReady: Boolean = true) {
+        progressiveVariants: List<VideoVariant> = emptyList(), initialPlayWhenReady: Boolean = true,
+        liveSource: LiveSource? = null) {
         check(!released) { "Playback session has been released" }
         sourceRecoveryJob?.cancel()
         sourceRecoveryJob = null
@@ -325,6 +366,15 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
         liveSourceRecovery.reset()
         val previous = mutableState.value
         val sameMedia = previous.mediaId == mediaId
+        if (!sameMedia || !previous.liveUrlRejected) liveLinkRecovery.reset()
+        liveFinished = false
+        liveBreak.reset()
+        expiredWindow.reset()
+        health.reset()
+        if (!sameMedia) {
+            autoHeightLimit = Int.MAX_VALUE
+            decoderProbeUsed = false
+        }
         // ON_STOP pauses the player; a source resolving afterwards must retain
         // the user's pre-background intent for the following ON_START.
         val requestedPlayback = if (!sameMedia) initialPlayWhenReady
@@ -350,10 +400,12 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
             canAutoSelectQuality = progressiveSources.isEmpty())
         player.trackSelectionParameters = qualityParameters().build()
         val item = MediaItem.Builder().setUri(progressive?.url ?: url).setMediaId(mediaId).apply {
+            if (isLive && liveSource?.url == url) setTag(liveSource)
             if (isLive) setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
                 .setMinPlaybackSpeed(0.97f).setMaxPlaybackSpeed(1.03f).build())
         }.build()
-        // Keep stream-declared live target offset; do not impose an unmeasured latency target.
+        // Preserve explicit live timing. TwitchLiveParser supplies a fallback for
+        // sufficiently long, ordinary Twitch windows without any start instruction.
         // An in-progress Twitch archive can declare a live-edge default. Always pass a position
         // for recordings, including zero on the first play. Only live streams follow that edge.
         if (isLive) player.setMediaItem(item) else player.setMediaItem(item, startPositionMs.coerceAtLeast(0))
@@ -383,7 +435,7 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
     fun pause() { if (!released) player.pause() }
 
     fun resume() {
-        if (released) return
+        if (released || liveFinished) return
         // Repeated PLAY commands must be idempotent. Seeking on every command can
         // restart buffered live segments (including an in-stream commercial slate).
         if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) return
@@ -394,11 +446,11 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
 
     fun retry() {
         if (released || player.currentMediaItem == null) return
-        sourceRecoveryJob?.cancel()
-        sourceRecoveryJob = null
-        pendingSourceRecoveryItem = null
+        cancelPendingRepair()
+        liveFinished = false
         liveSourceRecovery.reset()
-        mutableState.value = mutableState.value.copy(error = null, status = PlaybackStatus.Buffering)
+        liveLinkRecovery.reset()
+        mutableState.value = mutableState.value.copy(error = null, liveUrlRejected = false, status = PlaybackStatus.Buffering)
         recoveredLiveWindow = false
         bufferingStartedAtMs = 0L
         metrics.markPreparation(BufferingReason.RECOVERY, SystemClock.elapsedRealtime())
@@ -421,26 +473,35 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
     }
 
     fun seekToLive() {
-        if (released || !mutableState.value.isLive) return
+        if (released || !mutableState.value.isLive || liveFinished) return
         seekToAvailableLiveEdge()
         player.play()
     }
 
-    private fun seekToAvailableLiveEdge() {
+    private fun availableLiveEdge(requireProgram: Boolean = false): Long? {
         val timeline = player.currentTimeline
-        if (player.currentMediaItemIndex !in 0 until timeline.windowCount) return
-        val window = timeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
-        val playlist = (window.manifest as? HlsManifest)?.mediaPlaylist ?: return
-        if (!window.isDynamic || playlist.hasEndTag) return
+        if (player.currentMediaItemIndex !in 0 until timeline.windowCount) return null
+        val window = timeline.getWindow(player.currentMediaItemIndex, liveWindow)
+        val playlist = (window.manifest as? HlsManifest)?.mediaPlaylist ?: return null
+        if (!window.isDynamic || playlist.hasEndTag || !window.isSeekable) return null
         val target = PlaybackPolicy.liveEdgeTarget(player.currentPosition, window.durationMs,
-            playlist.durationUs / 1_000, playlist.segments.map { it.relativeStartTimeUs / 1_000 }) ?: return
+            playlist.durationUs / 1_000, playlist.segments.map { it.relativeStartTimeUs / 1_000 },
+            playlist.targetDurationUs / 1_000) ?: return null
+        if (requireProgram && playlist.segments.none {
+            it.relativeStartTimeUs / 1_000 == target && !it.hasGapTag
+        }) return null
+        return target
+    }
+
+    private fun seekToAvailableLiveEdge() {
+        val target = availableLiveEdge() ?: return
         // START=0 is an initial source position, not a request to replay its beginning on resume.
         Log.i("TwitchPlayback", "live_edge_seek from_ms=${player.currentPosition} to_ms=$target")
         player.seekTo(target)
     }
 
     fun selectQuality(id: String?) {
-        if (released) return
+        if (released || liveFinished) return
         val failed = mutableState.value.status == PlaybackStatus.Error || player.playerError != null
         val current = mutableState.value.copy(positionMs = player.currentPosition.coerceAtLeast(0),
             playWhenReady = player.playWhenReady)
@@ -458,15 +519,16 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
             return
         }
         val choice = if (id == null) null else current.qualityOptions.firstOrNull { it.id == id } ?: return
+        cancelPendingRepair()
+        autoHeightLimit = Int.MAX_VALUE
+        decoderProbeUsed = false
+        health.reset()
         qualityPreference.rememberHls(choice)
         metrics.markPreparation(BufferingReason.QUALITY_SWITCH, SystemClock.elapsedRealtime())
         if (failed) {
             if (player.currentMediaItem == null) return
             // The user's recovery choice supersedes the delayed automatic repair.
             // Keep its consumed budget so a READY/error cycle cannot create a loop.
-            sourceRecoveryJob?.cancel()
-            sourceRecoveryJob = null
-            pendingSourceRecoveryItem = null
             val recovery = qualityRecoveryPlan(current, selectedId = choice?.id)
             mutableState.value = recovery.state
             bufferingStartedAtMs = 0L
@@ -489,6 +551,8 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
 
     fun onBackground() {
         if (released || backgrounded) return
+        expiredWindow.reset()
+        health.suspendSampling()
         sourceRecoveryJob?.cancel()
         sourceRecoveryJob = null
         backgrounded = true
@@ -496,7 +560,11 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
         progressJob?.cancel()
         resumeAfterBackground = player.playWhenReady
         savedPositionMs = player.currentPosition
-        player.pause()
+        if (mutableState.value.isLive && !liveFinished && player.playerError == null &&
+            pendingSourceRecoveryItem == null && mutableState.value.status != PlaybackStatus.Error) {
+            (player.currentMediaItem?.localConfiguration?.tag as? LiveSource)?.offer()
+        }
+        if (!liveFinished) player.pause()
         player.stop() // Releases decoder/loading work without discarding the selected media item.
     }
 
@@ -504,7 +572,7 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
         if (released || !backgrounded) return
         backgrounded = false
         startProgressUpdates()
-        if (player.currentMediaItem == null) return
+        if (player.currentMediaItem == null || liveFinished) return
         mutableState.value = PlaybackPolicy.foregroundState(mutableState.value, resumeAfterBackground)
         pendingSourceRecoveryItem?.let { pending ->
             if (pending == player.currentMediaItem) {
@@ -524,7 +592,45 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
         player.playWhenReady = resumeAfterBackground
     }
 
+    private fun cancelPendingRepair() {
+        sourceRecoveryJob?.cancel()
+        sourceRecoveryJob = null
+        pendingSourceRecoveryItem = null
+    }
+
+    private fun scheduleRepair(item: MediaItem?, frozenCount: Int? = null): Boolean {
+        if (!liveSourceRecovery.claim(mutableState.value.isLive, true, !backgrounded && !released, item != null))
+            return false
+        val terminalError = player.playerError != null
+        health.suspendSampling()
+        mutableState.value = mutableState.value.copy(status = PlaybackStatus.Buffering,
+            isPlaying = false, error = null, waitingForLive = false)
+        sourceRecoveryJob?.cancel()
+        pendingSourceRecoveryItem = item
+        sourceRecoveryJob = scope.launch {
+            delay(1_000)
+            if (released || backgrounded || player.currentMediaItem != item) return@launch
+            // PAUSE during the delay wins. A new play or explicit retry cancels this job.
+            sourceRecoveryJob = null
+            val counters = player.videoDecoderCounters
+            counters?.ensureUpdated()
+            val recovered = player.playbackState == Player.STATE_READY &&
+                (frozenCount == null || counters?.renderedOutputBufferCount != frozenCount || !player.playWhenReady)
+            if (liveFinished || (!terminalError && player.playerError == null && recovered)) {
+                pendingSourceRecoveryItem = null
+                liveSourceRecovery.reset()
+                publish()
+                return@launch
+            }
+            restartLiveSource(requireNotNull(item), player.playWhenReady)
+        }
+        return true
+    }
+
     private fun restartLiveSource(item: MediaItem, requestedPlayback: Boolean) {
+        (item.localConfiguration?.tag as? LiveSource)?.discard()
+        liveBreak.reset()
+        expiredWindow.reset()
         pendingSourceRecoveryItem = null
         bufferingStartedAtMs = 0L
         hlsDiagnostics.reset()
@@ -565,6 +671,9 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
 
     private fun publish() {
         if (released) return
+        val current = mutableState.value
+        val waiting = !backgrounded && current.isLive && player.currentMediaItem?.mediaId == current.mediaId &&
+            liveBreak.update(player)
         val previous = mutableState.value
         if (!backgrounded && previous.isLive && player.currentMediaItem?.mediaId == previous.mediaId) {
             (player.currentManifest as? HlsManifest)?.mediaPlaylist?.let { playlist ->
@@ -583,10 +692,14 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
                 }
             }
         }
-        if (!backgrounded && player.playbackState == Player.STATE_BUFFERING) {
+        if (!backgrounded && player.playbackState == Player.STATE_BUFFERING && player.playWhenReady) {
             val now = SystemClock.elapsedRealtime()
-            if (bufferingStartedAtMs == 0L) bufferingStartedAtMs = now
+            if (bufferingStartedAtMs == 0L || liveBreak.progressing(now)) bufferingStartedAtMs = now
             if (now - bufferingStartedAtMs > if (observeStuck60s) 90_000 else 45_000) {
+                if (previous.isLive && player.playWhenReady && scheduleRepair(player.currentMediaItem)) {
+                    bufferingStartedAtMs = 0L
+                    return
+                }
                 player.stop()
                 mutableState.value = mutableState.value.copy(status = PlaybackStatus.Error,
                     isPlaying = false, error = "Видео не загружается. Проверьте сеть и повторите.")
@@ -595,6 +708,7 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
             }
         } else bufferingStartedAtMs = 0L
         val status = when {
+            liveFinished -> PlaybackStatus.Ended
             sourceRecoveryJob?.isActive == true -> PlaybackStatus.Buffering
             player.playerError != null || previous.error != null -> PlaybackStatus.Error
             player.playbackState == Player.STATE_BUFFERING -> PlaybackStatus.Buffering
@@ -604,6 +718,10 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
         }
         metrics.onState(status, player.playWhenReady, !backgrounded, SystemClock.elapsedRealtime())
         mutableState.value = previous.copy(status = status, isPlaying = player.isPlaying,
+            waitingForLive = waiting && status != PlaybackStatus.Error,
+            canCatchUp = previous.isLive && !waiting && player.playWhenReady &&
+                status == PlaybackStatus.Ready && player.duration - player.currentPosition >= 7_000L &&
+                PlaybackPolicy.offerCatchUp(player.currentPosition, availableLiveEdge(), previous.canCatchUp),
             playWhenReady = player.playWhenReady,
             playbackSpeed = player.playbackParameters.speed,
             activeQuality = player.videoFormat?.let { format ->
@@ -615,9 +733,74 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
             bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0))
     }
 
+    private fun inspectLivePlayback() {
+        val current = mutableState.value
+        val position = player.currentPosition
+        val target = if (current.isLive && position <= -2_000 && player.playWhenReady &&
+            (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) &&
+            !backgrounded && !liveFinished && player.playerError == null &&
+            pendingSourceRecoveryItem == null && !current.waitingForLive &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+            availableLiveEdge(requireProgram = true) else null
+        if (expiredWindow.sample(SystemClock.elapsedRealtime(), position, target)) {
+            health.suspendSampling()
+            Log.i("TwitchPlayback", "expired_window_seek from_ms=$position to_ms=$target")
+            player.seekTo(requireNotNull(target))
+            return
+        }
+        if (!current.isLive || !player.isPlaying || current.waitingForLive || backgrounded ||
+            player.playerError != null || pendingSourceRecoveryItem != null) {
+            health.suspendSampling()
+            return
+        }
+        // Audio may start even if a visible video decoder never emits its first
+        // frame. Do not monitor a detached or not-yet-sized Surface as a frozen one.
+        val surface = player.surfaceSize
+        if (surface.width == 0 || surface.height == 0 ||
+            (current.firstFrameMs == null && (surface.width < 0 || surface.height < 0))) {
+            return health.suspendSampling()
+        }
+        val counters = player.videoDecoderCounters ?: return health.suspendSampling()
+        val format = player.videoFormat ?: return health.suspendSampling()
+        if (format.frameRate in 0f..5f) return health.suspendSampling()
+        counters.ensureUpdated()
+        when (health.sample(SystemClock.elapsedRealtime(), format.height, counters.renderedOutputBufferCount,
+            counters.droppedBufferCount, current.selectedQualityId == null)) {
+            LivePlaybackHealth.Event.OVERLOADED -> {
+                val lower = PlaybackPolicy.lowerDecoderLimit(current.qualityOptions.mapNotNull { it.height },
+                    format.height, autoHeightLimit) ?: return
+                autoHeightLimit = lower
+                Log.i("TwitchPlayback", "adaptive_decoder_limit height=$lower")
+                player.trackSelectionParameters = qualityParameters().build()
+            }
+            LivePlaybackHealth.Event.FROZEN -> {
+                if (scheduleRepair(player.currentMediaItem, counters.renderedOutputBufferCount))
+                    Log.i("TwitchPlayback", "video_stall_repair=1")
+                else {
+                    player.stop()
+                    mutableState.value = mutableState.value.copy(status = PlaybackStatus.Error,
+                        isPlaying = false, error = "Картинка остановилась. Попробуйте другое качество.")
+                }
+            }
+            LivePlaybackHealth.Event.STABLE -> {
+                liveSourceRecovery.reset()
+                liveLinkRecovery.reset()
+                recoveredLiveWindow = false
+                if (!decoderProbeUsed && autoHeightLimit != Int.MAX_VALUE && current.selectedQualityId == null) {
+                    // Give Auto one chance to recover sharpness after a transient
+                    // slowdown. A second sustained overload keeps the safer ceiling.
+                    decoderProbeUsed = true
+                    autoHeightLimit = Int.MAX_VALUE
+                    player.trackSelectionParameters = qualityParameters().build()
+                }
+            }
+            LivePlaybackHealth.Event.NONE -> Unit
+        }
+    }
+
     private fun startProgressUpdates() {
         if (progressJob?.isActive == true) return
-        progressJob = scope.launch { while (true) { delay(500); publish() } }
+        progressJob = scope.launch { while (true) { delay(500); publish(); inspectLivePlayback() } }
     }
 
     private fun publishTracks(tracks: Tracks) {
@@ -656,6 +839,8 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
         return player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .clearVideoSizeConstraints().setMaxVideoFrameRate(Int.MAX_VALUE)
             .apply {
+                if (preferred == null && autoHeightLimit != Int.MAX_VALUE)
+                    setMaxVideoSize(Int.MAX_VALUE, autoHeightLimit)
                 preferred?.height?.let { setMaxVideoSize(Int.MAX_VALUE, it) }
                 preferred?.frameRate?.let { setMaxVideoFrameRate(it) }
             }

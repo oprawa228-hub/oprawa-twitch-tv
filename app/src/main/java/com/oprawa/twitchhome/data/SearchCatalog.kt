@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 
 enum class SearchCatalogType { Channels, Categories, Recordings }
 
+@ConsistentCopyVisibility
 data class SearchCatalogState internal constructor(
     internal val loaded: Map<SearchCatalogType, List<CatalogItem>> = emptyMap(),
     private val initialized: Boolean = false,

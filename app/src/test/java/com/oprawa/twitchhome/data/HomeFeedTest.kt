@@ -55,6 +55,18 @@ class HomeFeedTest {
     @Test fun shelfIsBoundedAndToleratesCorruption() {
         assertTrue(ResumeCards.fromJson("{").isEmpty())
         assertTrue(ResumeCards.fromJson(null).isEmpty())
-        assertEquals(24,ResumeCards.fromJson(ResumeCards.toJson((1..100).map { vod(it.toString()) })).size)
+        val cards = ResumeCards.fromJson(ResumeCards.toJson((1..120).map { vod(it.toString()) }))
+        assertEquals((1..100).map(Int::toString), cards.map { it.id })
+        assertEquals(100, HistoryPolicy.LIMIT)
+    }
+
+    @Test fun credentialsAndInvalidLoginsAreNotSavedOrReopened() {
+        val raw = ResumeCards.toJson(listOf(vod("1").copy(
+            channelLogin = "some@user", imageUrl = "https://guest:secret@cdn.example/art.jpg")))
+        assertFalse(raw.contains("secret"))
+        assertFalse(raw.contains("@"))
+        val card = ResumeCards.fromJson(raw).single()
+        assertEquals("", card.imageUrl)
+        assertEquals("", card.channelLogin)
     }
 }

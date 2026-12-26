@@ -7,10 +7,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.hls.HlsDataSourceFactory
+import com.oprawa.twitchhome.data.LiveSource
 import androidx.media3.exoplayer.hls.playlist.*
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.ParsingLoadable
 import java.util.IdentityHashMap
 import java.util.Collections
@@ -19,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class LiveHlsSourceFactory(private val delegate: MediaSource.Factory,
     private val dataSource: DataSource.Factory, private val debug: DebugHlsCorrelation?,
-    private val observeStuck60s: Boolean) : MediaSource.Factory by delegate {
+    private val observeStuck60s: Boolean, private val skipCommercials: Boolean = true) : MediaSource.Factory by delegate {
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val uri = mediaItem.localConfiguration?.uri
         if (uri?.lastPathSegment?.endsWith(".m3u8", ignoreCase = true) != true) return delegate.createMediaSource(mediaItem)
@@ -28,14 +32,33 @@ internal class LiveHlsSourceFactory(private val delegate: MediaSource.Factory,
         if (!live && debug == null) return delegate.createMediaSource(mediaItem)
         val guard = if (live && !observeStuck60s) RegressedPlaylistPolicy() else null
         var parser: HlsPlaylistParserFactory = DefaultHlsPlaylistParserFactory()
+        if (live) parser = TwitchLiveParser(parser, skipCommercials)
         if (guard != null) parser = guard.parserFactory(parser)
         if (debug != null) { debug.registerMaster(uri); parser = debug.parserFactory(parser) }
-        return HlsMediaSource.Factory(dataSource).setPlaylistParserFactory(parser)
+        val session = (mediaItem.localConfiguration?.tag as? LiveSource)?.takeIf { live && it.url == uri.toString() }
+        val hls = if (session == null) HlsMediaSource.Factory(dataSource) else
+            HlsMediaSource.Factory(HlsDataSourceFactory { type ->
+                val origin = dataSource.createDataSource()
+                if (type == C.DATA_TYPE_MANIFEST) LiveIndexDataSource(origin, session) else origin
+            })
+        return hls.setPlaylistParserFactory(parser)
+            .apply { if (live) setLoadErrorHandlingPolicy(LiveLoadPolicy()) }
             .setPlaylistTrackerFactory { source, errors, parsers, cmcd, executor ->
                 val tracker = DefaultHlsPlaylistTracker(source, errors, parsers, cmcd,
                     if (observeStuck60s) 12.0 else DefaultHlsPlaylistTracker.DEFAULT_PLAYLIST_STUCK_TARGET_DURATION_COEFFICIENT, executor)
                 guard?.tracker(tracker) ?: tracker
             }.createMediaSource(mediaItem)
+    }
+}
+
+/** Repeating an expired signed request cannot renew it. Let the session resolve a new
+ * playlist once. Keep normal variant fallback and normal retry policy for network errors. */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class LiveLoadPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val code = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        if (code == 401 || code == 403 || code == 429) return C.TIME_UNSET
+        return super.getRetryDelayMsFor(loadErrorInfo)
     }
 }
 
@@ -61,7 +84,7 @@ private class RegressedPlaylistPolicy {
                     playlist.targetDurationUs / 1_000, playlist.startOffsetUs == 0L,
                     playlist.tags.any { it.startsWith("#EXT-X-DATERANGE:") &&
                         (it.contains("twitch-stitched-ad", true) || it.contains("X-TV-TWITCH-AD-", true)) },
-                    playlist.hasEndTag, SystemClock.elapsedRealtime())
+                    playlist.hasEndTag, SystemClock.elapsedRealtime(), playlist.commercialTailMs())
             }
         }
 

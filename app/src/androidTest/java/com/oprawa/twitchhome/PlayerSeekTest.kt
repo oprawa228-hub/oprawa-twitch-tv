@@ -4,11 +4,9 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -46,6 +44,7 @@ class PlayerSeekTest {
         assertTrue(device.hasObject(By.desc("Кинотеатр: вкл")))
         device.pressDPadDown() // Timeline -> Play
         device.pressDPadRight() // +10
+        device.pressDPadRight() // Quality
         device.pressDPadRight() // Speed
         device.pressDPadCenter()
         assertTrue(device.wait(Until.hasObject(By.text("Скорость воспроизведения")), 3_000))
@@ -53,7 +52,6 @@ class PlayerSeekTest {
         device.pressDPadCenter()
         await("Speed choice did not reach Media3") { fixture.session.state.value.playbackSpeed == 1.5f }
         assertTrue(device.wait(Until.hasObject(By.text("Скорость · 1,5×")), 3_000))
-        device.pressDPadRight() // Quality
         device.pressDPadRight() // Sound
         device.pressDPadCenter()
         await("Sound action did not change to Включить звук") {
@@ -133,6 +131,32 @@ class PlayerSeekTest {
         assertEquals(1, fixture.seeks.get())
     }
 
+    @Test fun hiddenRightOpensDraftAndDownReturnsToControlsWithoutAnActualSeek() = withPlayer { fixture ->
+        device.pressBack()
+        await("Controls did not hide") { freshTimelineDescription() == null }
+        device.pressDPadRight()
+        assertTarget("0:30")
+        assertEquals(20_000L, fixture.snapshot().position)
+        device.pressDPadDown()
+        assertPreviewClosed()
+        assertEquals(0, fixture.seeks.get())
+        assertEquals(0, fixture.exits.get())
+        assertEquals(20_000L, fixture.snapshot().position)
+        device.pressDPadCenter()
+        await("Down must restore the central play button") { fixture.snapshot().isPlaying }
+    }
+
+    @Test fun hiddenLeftCommitsOnceAndPreservesPause() = withPlayer { fixture ->
+        device.pressBack()
+        await("Controls did not hide") { freshTimelineDescription() == null }
+        device.pressDPadLeft()
+        assertTarget("0:10")
+        device.pressDPadCenter()
+        await("No committed seek") { fixture.snapshot().position == 10_000L }
+        assertFalse(fixture.snapshot().isPlaying)
+        assertEquals(1, fixture.seeks.get())
+    }
+
     @Test fun repeatedArrowsClampAtStartAndEndOfRecording() = withPlayer(positionMs = 2_000) { fixture ->
         repeat(3) { device.pressDPadLeft() }
         assertTarget("0:00")
@@ -186,11 +210,11 @@ class PlayerSeekTest {
                 KeyEvent.KEYCODE_DPAD_RIGHT, 1))
             instrumentation.sendKeySync(KeyEvent(downTime, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP,
                 KeyEvent.KEYCODE_DPAD_RIGHT, 0))
-            assertTarget("0:45")
-            SystemClock.sleep(350)
-            assertTarget("0:45")
-            device.pressDPadLeft()
             assertTarget("0:35")
+            SystemClock.sleep(350)
+            assertTarget("0:35")
+            device.pressDPadLeft()
+            assertTarget("0:25")
             assertEquals(5_000L, fixture.snapshot().position)
             assertEquals(0, fixture.seeks.get())
             device.pressBack()
@@ -260,17 +284,12 @@ class PlayerSeekTest {
                 val seeks = AtomicInteger()
                 val exits = AtomicInteger()
                 scenario.onActivity { activity ->
-                    val owned = PlaybackSession(activity)
+                    // This local file must go through one prepare, like a real VOD. Replacing
+                    // an already prepared HTTP item also races its pending decoder callbacks.
+                    val owned = PlaybackSession(activity, DefaultDataSource.Factory(activity))
                     session = owned
-                    owned.play("asset:///qa-seek.mp4", "vod:qa-seek", false, startPositionMs = positionMs)
-                    // Production intentionally uses its Twitch HTTP source factory. This fixture
-                    // supplies a local source to the same real player, without changing that factory.
-                    val source = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(activity))
-                        .createMediaSource(MediaItem.Builder().setUri("asset:///qa-seek.mp4")
-                            .setMediaId("vod:qa-seek").build())
-                    owned.player.setMediaSource(source, positionMs)
-                    owned.player.prepare()
-                    owned.pause()
+                    owned.play("asset:///qa-seek.mp4", "vod:qa-seek", false,
+                        startPositionMs = positionMs, initialPlayWhenReady = false)
                     activity.setContent {
                         TwitchTheme {
                             PlayerScreen(owned, title = "Player seek fixture", subtitle = "Local 60-second video",

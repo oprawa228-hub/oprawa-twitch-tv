@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsEditorStateTest {
+    @Test fun playbackTimeoutMigratesAndSkipsUnsupportedValues() {
+        val codec = com.oprawa.twitchhome.settings.SettingsCodec
+        assertEquals(3, codec.decode(mapOf("controlsSeconds" to 55)).controlsSeconds)
+        for (t in listOf(0, 1, 3, 5, 10)) {
+            val settings = com.oprawa.twitchhome.settings.AppSettings(controlsSeconds = t)
+            assertEquals(settings, codec.decode(codec.encode(settings)))
+        }
+        val editor = SettingsEditorState(SettingsEditorPage.VIEWING)
+        editor.focusSetting("SKIP_BREAKS")
+        assertEquals(SettingsPreviewTarget.BREAKS, editor.previewTarget())
+        editor.focusSetting("CONTROLS_TIME")
+        assertEquals(SettingsPreviewTarget.VIEWING, editor.previewTarget())
+    }
+
     @Test fun backFromProfileRestoresItsLauncherInsideViewing() {
         val state = SettingsEditorState()
         state.open(SettingsEditorPage.THEATER)

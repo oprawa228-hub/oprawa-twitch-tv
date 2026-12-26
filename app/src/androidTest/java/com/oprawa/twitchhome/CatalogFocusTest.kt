@@ -211,7 +211,11 @@ class CatalogFocusTest {
                 awaitStableCardBounds("Fixture item7,").top)
         }
 
-    @Test fun remoteLoadsSecondPageAndRestoresChannelByIdAfterReordering() {
+    @Test fun remoteLoadsSecondPageAndRestoresChannelByIdAfterReordering() = exercisePage(false)
+
+    @Test fun pendingDownMovesToNextRowOnceWhenPageArrives() = exercisePage(true)
+
+    private fun exercisePage(queueDown: Boolean) {
         val channels = (1..60).map { Channel("$it", "item$it", "Fixture $it", "Live", "Test", "") }
         val cursors = CopyOnWriteArrayList<String?>()
         val releasePage = CompletableDeferred<Unit>()
@@ -272,10 +276,21 @@ class CatalogFocusTest {
             assertEquals(listOf(null, "second"), cursors)
             assertEquals(30, pager.state.value.items.size)
             expectCard(25)
+            if (queueDown) {
+                for (id in (25 + columns)..30 step columns) {
+                    device.pressDPadDown()
+                    expectCard(id)
+                }
+                device.pressDPadDown()
+                device.pressDPadDown()
+                expectCard(31 - columns)
+                assertEquals(listOf(null, "second"), cursors)
+            }
             releasePage.complete(Unit)
-            expectCard(25, "Updated")
+            if (queueDown) expectCard(31) else expectCard(25, "Updated")
             assertEquals(60, pager.state.value.items.size)
-            for (id in (25 + columns)..37 step columns) {
+            val start = if (queueDown) 31 else 25
+            for (id in (start + columns)..37 step columns) {
                 device.pressDPadDown()
                 expectCard(id)
             }

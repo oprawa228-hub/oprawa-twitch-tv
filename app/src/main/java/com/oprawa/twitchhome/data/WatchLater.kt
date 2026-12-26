@@ -19,13 +19,7 @@ internal class WatchLater(context: Context, identity: String) {
         val adding = current.none { it.id == video.id }
         val updated = if (adding) {
             if (current.size >= LIMIT) return false
-            // ResumeCards strips the query and fragment. Reject URLs containing credentials as well.
-            val poster = video.imageUrl.substringBefore('?').substringBefore('#')
-            val safe = video.copy(
-                imageUrl = poster.takeIf { it.startsWith("https://") && '@' !in it.substringAfter("://").substringBefore('/') }.orEmpty(),
-                channelLogin = video.channelLogin.takeIf { ChannelWatchPolicy.normalize(it) != null }.orEmpty(),
-            )
-            listOf(safe) + current
+            listOf(video) + current
         } else {
             current.filterNot { it.id == video.id }
         }

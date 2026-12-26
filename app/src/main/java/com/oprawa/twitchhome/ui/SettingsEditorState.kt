@@ -9,7 +9,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 
 enum class SettingsEditorPage { OVERVIEW, OVERLAY, THEATER, INTERFACE, CLOCK, NOTIFICATIONS, VIEWING, ABOUT }
-internal enum class SettingsPreviewTarget { CATALOG, ANIMATIONS, VIEWING, OVERLAY, THEATER, CLOCK, NOTIFICATIONS, ACCOUNT, ABOUT }
+internal enum class SettingsPreviewTarget { CATALOG, ANIMATIONS, VIEWING, BREAKS, OVERLAY, THEATER, CLOCK, NOTIFICATIONS, ACCOUNT, ABOUT }
 
 /** Navigation only. Confirmed choices are persisted immediately by the enclosing screen. */
 @Stable
@@ -54,6 +54,7 @@ internal fun SettingsEditorState.previewTarget(): SettingsPreviewTarget = when (
     SettingsEditorPage.NOTIFICATIONS -> SettingsPreviewTarget.NOTIFICATIONS
     SettingsEditorPage.ABOUT -> SettingsPreviewTarget.ABOUT
     SettingsEditorPage.VIEWING -> when (focusedSetting) {
+        "SKIP_BREAKS" -> SettingsPreviewTarget.BREAKS
         "THEATER" -> SettingsPreviewTarget.THEATER
         "OVERLAY" -> SettingsPreviewTarget.OVERLAY
         else -> SettingsPreviewTarget.VIEWING

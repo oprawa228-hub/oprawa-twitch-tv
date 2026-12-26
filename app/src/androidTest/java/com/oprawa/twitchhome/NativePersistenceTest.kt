@@ -47,6 +47,25 @@ class NativePersistenceTest {
         }
     }
 
+    @Test fun restoredShelfContainsOlderRecordsAndReordersOnlyTheReopenedCard() {
+        val viewer = "qa-full-shelf-fixture"
+        val cards = (1..33).map { Video(it.toString(), "Title $it", "https://cdn.example/$it.jpg?t=private", 600, "vod", "test") }
+        val first = ContinueWatching(context, viewer)
+        val second = ContinueWatching(context, viewer)
+        try {
+            for (video in cards) first.update(video, 10_000)
+            assertEquals(cards.map { it.id }.reversed(), second.read().map { it.id })
+            first.update(cards.first(), 35_000)
+            first.update(cards.first(), 50_000)
+            assertEquals(listOf("1") + (33 downTo 2).map(Int::toString), second.read().map { it.id })
+            assertFalse(second.read().first().imageUrl.contains("private"))
+            second.update(cards.first(), 0)
+            assertEquals((33 downTo 2).map(Int::toString), first.read().map { it.id })
+        } finally {
+            for (video in cards) first.update(video, 0)
+        }
+    }
+
     @Test fun guestAndAccountHaveSeparateShelvesSpeedAndResumePosition() {
         val viewer = "qa-account-fixture"
         val guest = "qa-guest-fixture"

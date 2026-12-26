@@ -45,6 +45,7 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.oprawa.twitchhome.data.Category
 import com.oprawa.twitchhome.data.Channel
+import com.oprawa.twitchhome.data.LiveSource
 import com.oprawa.twitchhome.data.Video
 import com.oprawa.twitchhome.settings.AppSettings
 import java.util.Locale
@@ -81,7 +82,7 @@ internal fun HomeScreen(
     selectedKey: () -> String?, revision: Long, allowFocusRestore: Boolean,
     clockEnabled: Boolean, clockSettings: AppSettings,
     motion: Boolean, previewEnabled: Boolean, previewSoundEnabled: Boolean,
-    resolvePreview: (suspend (Channel) -> String)?, onFocused: (String) -> Unit,
+    resolvePreview: (suspend (Channel) -> LiveSource)?, onFocused: (String) -> Unit,
     onChannel: (Channel) -> Unit, onDetails: (Channel) -> Unit,
     onCategory: (Category) -> Unit, onVideo: (Video) -> Unit,
     onBrowse: () -> Unit, onCategories: () -> Unit, onRecords: () -> Unit, onFollowing: (() -> Unit)?,
@@ -262,7 +263,8 @@ internal fun HomeScreen(
                     if (artwork && !requested) SideEffect { requested = true }
                     if (index > 0) Spacer(Modifier.height(24.dp))
                     // The initial viewport ends after the first row even if the expanding rail narrows its cards.
-                    Column(Modifier.fillMaxWidth().heightIn(min = if (index == 0) firstShelfHeight else 0.dp).onPlaced {
+                    Column(Modifier.fillMaxWidth().slideWithMenu(fade = true)
+                        .heightIn(min = if (index == 0) firstShelfHeight else 0.dp).onPlaced {
                         val y = it.positionInParent().y.roundToInt()
                         top = y
                         scrollAnchors[shelf.key] = (y - edgePx).coerceAtLeast(0)

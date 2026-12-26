@@ -2,6 +2,8 @@ package com.oprawa.twitchhome
 
 import android.net.Uri
 import android.os.SystemClock
+import androidx.activity.compose.setContent
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -10,12 +12,21 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistParserFactory
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.session.MediaController
+import androidx.test.core.app.ActivityScenario
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.oprawa.twitchhome.playback.PlaybackSession
 import com.oprawa.twitchhome.playback.PlaybackStatus
 import com.oprawa.twitchhome.playback.VodAccess
+import com.oprawa.twitchhome.settings.AppSettings
+import com.oprawa.twitchhome.playback.TwitchLiveParser
+import com.oprawa.twitchhome.ui.PlayerScreen
+import com.oprawa.twitchhome.ui.TwitchTheme
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,6 +40,199 @@ import com.google.common.util.concurrent.ListenableFuture
 @RunWith(AndroidJUnit4::class)
 class HlsSourceRecoveryTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    private fun regularTwitch(header: String = "", count: Int = 15, chunk: String = "2.0",
+        sequence: Long = 4172, twitch: Boolean = true, skip: Boolean = true,
+        marker: String = "", end: Boolean = false): HlsMediaPlaylist {
+        val text = buildString {
+            appendLine("#EXTM3U")
+            appendLine("#EXT-X-VERSION:6")
+            appendLine("#EXT-X-TARGETDURATION:6")
+            appendLine("#EXT-X-MEDIA-SEQUENCE:$sequence")
+            if (twitch) appendLine("#EXT-X-TWITCH-LIVE-SEQUENCE:$sequence")
+            appendLine("#EXT-X-PROGRAM-DATE-TIME:2026-04-04T00:00:00Z")
+            if (header.isNotBlank()) appendLine(header)
+            repeat(count) { index ->
+                if (index == count - 2 && marker.isNotBlank()) appendLine(marker)
+                appendLine("#EXTINF:$chunk,live")
+                appendLine("program$index.ts")
+            }
+            if (end) appendLine("#EXT-X-ENDLIST")
+        }
+        val factory = TwitchLiveParser(DefaultHlsPlaylistParserFactory(), skip)
+        return factory.createPlaylistParser().parse(Uri.parse("https://fixture.invalid/live.m3u8"),
+            text.byteInputStream()) as HlsMediaPlaylist
+    }
+
+    @Test fun ordinaryLiveWindowJoinsCloserToChatWithAnEntireReloadInReserve() {
+        for (skip in listOf(true, false)) {
+            val playlist = regularTwitch(skip = skip)
+            assertEquals(20_000_000L, playlist.startOffsetUs)
+            assertEquals(30_000_000L, playlist.durationUs)
+            assertEquals(4172L, playlist.mediaSequence)
+            assertTrue(playlist.segments.none { it.hasGapTag })
+            assertEquals(15, playlist.segments.size)
+        }
+        val longer = regularTwitch(count = 8, chunk = "4.166")
+        assertEquals(5 * 4_166_000L, longer.startOffsetUs)
+        assertTrue(longer.durationUs - longer.startOffsetUs >= 10_000_000L)
+    }
+
+    @Test fun startupKeepsExplicitTimingAndLowLatencyHints() {
+        assertEquals(0L, regularTwitch("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES").startOffsetUs)
+        assertEquals(24_000_000L, regularTwitch("#EXT-X-START:TIME-OFFSET=-6").startOffsetUs)
+        assertEquals(C.TIME_UNSET, regularTwitch("#EXT-X-SERVER-CONTROL:HOLD-BACK=18").startOffsetUs)
+        assertEquals(C.TIME_UNSET, regularTwitch("#EXT-X-PART-INF:PART-TARGET=1").startOffsetUs)
+        assertEquals(C.TIME_UNSET, regularTwitch("#EXT-X-PLAYLIST-TYPE:EVENT").startOffsetUs)
+    }
+
+    @Test fun startupNeverChangesShortUnrecognizedOrDiscontinuousStreams() {
+        assertEquals(C.TIME_UNSET, regularTwitch(sequence = 0).startOffsetUs)
+        assertEquals(C.TIME_UNSET, regularTwitch(count = 7).startOffsetUs)
+        assertEquals(C.TIME_UNSET, regularTwitch(twitch = false).startOffsetUs)
+        assertEquals(C.TIME_UNSET, regularTwitch(marker = "#EXT-X-GAP").startOffsetUs)
+        assertEquals(C.TIME_UNSET, regularTwitch(marker = "#EXT-X-DISCONTINUITY").startOffsetUs)
+        assertEquals(C.TIME_UNSET, regularTwitch(end = true).startOffsetUs)
+        assertEquals(C.TIME_UNSET, regularTwitch("#EXT-X-PLAYLIST-TYPE:VOD").startOffsetUs)
+    }
+
+    @Test fun expiredBufferedFramesRejoinCurrentPlaylistWithoutReloadingTheMaster() =
+        withFixture(movingWindow = true) { session, data ->
+            await("first window") { session.player.isPlaying && session.player.currentPosition in 0..10_000 }
+            data.expanded.set(true)
+            await("did not return to a playable segment", 12_000) {
+                session.player.currentPosition >= 30_000 && session.player.isPlaying
+            }
+            assertEquals(1, data.masterLoads.get())
+            assertEquals(0, data.failures.get())
+        }
+
+    @Test fun expiredPausedMediaWaitsForExplicitPlayBeforeReturningToLive() =
+        withFixture(movingWindow = true) { session, data ->
+            await("first window") { session.player.isPlaying }
+            onMain { session.pause() }
+            data.expanded.set(true)
+            await("paused frame did not leave window", 10_000) { session.player.currentPosition < -2_000 }
+            SystemClock.sleep(2_600)
+            onMain {
+                assertFalse(session.player.playWhenReady)
+                assertTrue(session.player.currentPosition < -2_000)
+                session.resume()
+            }
+            await("did not catch up on resume") { session.player.currentPosition >= 30_000 && session.player.isPlaying }
+            assertEquals(1, data.masterLoads.get())
+            assertEquals(0, data.failures.get())
+        }
+
+    @Test fun delayedLiveOffersAnExplicitJumpFromTheRemoteWithoutRestarting() {
+        val device = UiDevice.getInstance(instrumentation)
+        val data = FixtureSource(false, true, false, false, false, false, false, longWindow = true)
+        lateinit var session: PlaybackSession
+        onMain { session = PlaybackSession(instrumentation.targetContext, data) }
+        try {
+            ActivityScenario.launch(CatalogFocusHostActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent { TwitchTheme {
+                        PlayerScreen(session, "Delayed live", "", onBack = {},
+                            settings = AppSettings(controlsSeconds = 0))
+                    } }
+                    session.play("https://fixture.invalid/master.m3u8", "live:delayed", true)
+                }
+                assertTrue("No action for delayed playback", device.awaitNode(By.text("К эфиру"), 8_000))
+                onMain { assertTrue(session.player.currentPosition < 15_000) }
+                device.pressDPadUp()
+                assertTrue(device.awaitNode(By.text("Вернуться к прямому эфиру"), 3_000))
+                device.pressDPadCenter()
+                await("Remote did not jump to the available live tail") {
+                    session.player.currentPosition >= 28_000 && session.player.playWhenReady && !session.state.value.canCatchUp
+                }
+                assertEquals(1, data.masterLoads.get())
+                assertTrue(device.awaitNode(By.text("В эфире"), 5_000))
+                assertTrue(device.awaitNode(By.text("Пауза"), 5_000))
+            }
+        } finally { onMain { session.release() } }
+    }
+
+    @Test fun expiredLiveUrlRequestsOneRenewalAndDoesNotRetryRestrictedOrRateLimitedLinks() {
+        val playable = FixtureSource(false, false, false, false, false, false, true)
+        val requests = AtomicInteger()
+        val source = DataSource.Factory {
+            val delegate = playable.createDataSource()
+            object : DataSource by delegate {
+                override fun open(dataSpec: DataSpec): Long {
+                    val status = when (dataSpec.uri.lastPathSegment) {
+                        "restricted.m3u8", "expired.m3u8" -> 403
+                        "unauthorized.m3u8" -> 401
+                        "limited.m3u8" -> 429
+                        else -> return delegate.open(dataSpec)
+                    }
+                    requests.incrementAndGet()
+                    val body = if (dataSpec.uri.lastPathSegment == "restricted.m3u8")
+                        """[{"error":"Manifest is restricted"}]""" else """{"error":"Unavailable"}"""
+                    throw HttpDataSource.InvalidResponseCodeException(status, "Unavailable", null,
+                        emptyMap(), dataSpec, body.toByteArray())
+                }
+            }
+        }
+        lateinit var session: PlaybackSession
+        onMain { session = PlaybackSession(instrumentation.targetContext, source) }
+        try {
+            fun load(path: String, id: String) = onMain {
+                session.play("https://fixture.invalid/$path.m3u8", id, true, initialPlayWhenReady = false)
+            }
+            fun expect(path: String, id: String, renew: Boolean) {
+                val before = requests.get()
+                load(path, id)
+                await("No error for $path") { session.state.value.status == PlaybackStatus.Error }
+                assertEquals(path, renew, session.state.value.liveUrlRejected)
+                assertEquals("Repeated the same rejected request", before + 1, requests.get())
+            }
+            expect("restricted", "live:one", false)
+            expect("limited", "live:one", false)
+            expect("expired", "live:one", true)
+            expect("expired", "live:one", false)
+            expect("unauthorized", "live:two", true)
+            load("master", "live:two")
+            await("New live URL did not load") { session.player.playbackState == Player.STATE_READY }
+            onMain {
+                assertFalse(session.state.value.liveUrlRejected)
+                assertFalse(session.player.playWhenReady)
+                assertNull(session.state.value.error)
+            }
+        } finally { onMain { session.release() } }
+    }
+
+    @Test fun serverOutageCanRecoverAfterMedia3ExhaustsItsOwnRetries() {
+        val playable = FixtureSource(false, false, false, false, false, false, true)
+        val failures = AtomicInteger()
+        val source = DataSource.Factory {
+            val delegate = playable.createDataSource()
+            object : DataSource by delegate {
+                override fun open(dataSpec: DataSpec): Long {
+                    if (dataSpec.uri.lastPathSegment == "master.m3u8" && failures.get() < 4) {
+                        failures.incrementAndGet()
+                        throw HttpDataSource.InvalidResponseCodeException(503, "Unavailable", null,
+                            emptyMap(), dataSpec, ByteArray(0))
+                    }
+                    return delegate.open(dataSpec)
+                }
+            }
+        }
+        lateinit var session: PlaybackSession
+        onMain {
+            session = PlaybackSession(instrumentation.targetContext, source)
+            session.play("https://fixture.invalid/master.m3u8", "live:outage", true, initialPlayWhenReady = false)
+        }
+        try {
+            await("Live did not recover from a server outage") { session.player.playbackState == Player.STATE_READY }
+            assertEquals(4, failures.get())
+            assertEquals(1, playable.masterLoads.get())
+            onMain {
+                assertNull(session.state.value.error)
+                assertFalse(session.player.playWhenReady)
+            }
+        } finally { onMain { session.release() } }
+    }
 
     @Test fun vodAccessSurvivesMedia3WrappingAndClearsOnRenewedPlaylist() {
         val playable = FixtureSource(false, false, false, false, false, false, true)
@@ -336,9 +540,10 @@ class HlsSourceRecoveryTest {
 
     private fun withFixture(alwaysFrozen: Boolean = false, startZero: Boolean = false, adaptive: Boolean = false,
         regressedWindow: Boolean = false, commercialMetadata: Boolean = false, stopProgress: Boolean = false,
-        resolutionTransition: Boolean = false,
+        resolutionTransition: Boolean = false, movingWindow: Boolean = false,
         block: (PlaybackSession, FixtureSource) -> Unit) {
-        val source = FixtureSource(alwaysFrozen, startZero, adaptive, regressedWindow, commercialMetadata, stopProgress, resolutionTransition)
+        val source = FixtureSource(alwaysFrozen, startZero, adaptive, regressedWindow, commercialMetadata, stopProgress,
+            resolutionTransition, movingWindow = movingWindow)
         var session: PlaybackSession? = null
         try {
             onMain {
@@ -373,7 +578,8 @@ class HlsSourceRecoveryTest {
     private inner class FixtureSource(private val alwaysFrozen: Boolean, private val startZero: Boolean,
         private val adaptive: Boolean, private val regressedWindow: Boolean,
         private val commercialMetadata: Boolean, private val stopProgress: Boolean,
-        private val resolutionTransition: Boolean) : DataSource.Factory {
+        private val resolutionTransition: Boolean, private val longWindow: Boolean = false,
+        private val movingWindow: Boolean = false) : DataSource.Factory {
         val masterLoads = AtomicInteger()
         val failures = AtomicInteger()
         val expanded = AtomicBoolean(false)
@@ -398,7 +604,21 @@ class HlsSourceRecoveryTest {
                          else "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=120000,CODECS=\"avc1.42c00a\",RESOLUTION=160x90\nlive.m3u8\n").toByteArray()
                     }
                     "live.m3u8", "low.m3u8" -> {
-                        if (resolutionTransition) {
+                        if (longWindow || movingWindow) {
+                            buildString {
+                                val slide = movingWindow && expanded.get()
+                                appendLine("#EXTM3U")
+                                appendLine(if (movingWindow) "#EXT-X-TARGETDURATION:2" else "#EXT-X-TARGETDURATION:6")
+                                appendLine(if (slide) "#EXT-X-MEDIA-SEQUENCE:9" else "#EXT-X-MEDIA-SEQUENCE:0")
+                                if (movingWindow) appendLine(if (slide) "#EXT-X-DISCONTINUITY-SEQUENCE:3" else "#EXT-X-DISCONTINUITY-SEQUENCE:0")
+                                appendLine("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES")
+                                repeat(18) { index ->
+                                    if (index > 0 && index % 3 == 0) appendLine("#EXT-X-DISCONTINUITY")
+                                    appendLine("#EXTINF:2.0,live")
+                                    appendLine("qa-hls-${index % 3}.ts")
+                                }
+                            }.toByteArray()
+                        } else if (resolutionTransition) {
                             ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n" +
                                 "#EXTINF:2.0,\nqa-hls-180.ts\n#EXT-X-DISCONTINUITY\n" +
                                 (0..2).joinToString("") { "#EXTINF:2.0,\nqa-hls-$it.ts\n" } + "#EXT-X-ENDLIST\n").toByteArray()

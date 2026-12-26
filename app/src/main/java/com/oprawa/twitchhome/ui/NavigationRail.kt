@@ -3,6 +3,7 @@ package com.oprawa.twitchhome.ui
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.ViewConfiguration
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -16,6 +17,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -27,18 +30,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,44 +72,71 @@ private val railShape = androidx.compose.foundation.shape.RoundedCornerShape(11.
 private val railWhite = Color(0xFFF8F9FA)
 private val railPanel = Color(0xFF252729)
 
-/** Both panes share a measured edge, including during a reversed D-pad transition. */
+private class RailEdge {
+    var width by mutableStateOf<State<Dp>?>(null)
+    val shift: Dp get() = (width?.value ?: compactRailWidth) - compactRailWidth
+}
+
+private val LocalRailEdge = staticCompositionLocalOf<RailEdge?> { null }
+private val panelEasing = CubicBezierEasing(.30f, .05f, .22f, 1f)
+
+/** Increase contrast only behind the translated copy. Neither the artwork nor
+ * the clock needs to move or be remeasured while the rail opens. */
+@Composable
+internal fun Modifier.menuTitleShade(): Modifier {
+    val edge = LocalRailEdge.current ?: return this
+    return graphicsLayer {
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+        alpha = (edge.shift / (expandedRailWidth - compactRailWidth)).coerceIn(0f, 1f)
+    }.background(Brush.horizontalGradient(0f to TvColors.Background.copy(alpha = .8f),
+        .56f to TvColors.Background.copy(alpha = .58f), .75f to TvColors.Background.copy(alpha = .45f),
+        .94f to Color.Transparent))
+}
+
+/** Match the other TV catalogs. The body keeps its measured size and text baselines.
+ * Only the translating layer and the fixed trailing gradient read the moving edge. */
+@Composable
+internal fun Modifier.slideWithMenu(fade: Boolean = false): Modifier {
+    val edge = LocalRailEdge.current ?: return this
+    val ltr = androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr
+    val base = if (!fade) this else drawWithCache {
+        val strip = minOf(size.width, 112.dp.toPx())
+        val start = if (ltr) size.width - strip else 0f
+        val colors = listOf(Color.Transparent, TvColors.Background)
+        val brush = Brush.horizontalGradient(if (ltr) colors else colors.reversed(),
+            startX = start, endX = start + strip)
+        val extent = Size(strip, size.height)
+        val offset = Offset(start, 0f)
+        onDrawWithContent {
+            drawContent()
+            val amount = (edge.shift / (expandedRailWidth - compactRailWidth)).coerceIn(0f, 1f)
+            if (amount > 0) drawRect(brush, topLeft = offset, size = extent, alpha = amount)
+        }
+    }
+    return base.graphicsLayer {
+        translationX = edge.shift.toPx() * if (ltr) 1f else -1f
+    }
+}
+
 @Composable
 internal fun CatalogNavigationLayout(
     modifier: Modifier = Modifier,
     waitingForContent: Boolean = false,
+    fixedHero: Boolean = false,
+    channelPreview: Boolean = false,
     rail: @Composable (needsInitialFocus: Boolean) -> Unit,
     content: @Composable () -> Unit,
 ) {
     var layoutHasFocus by remember { mutableStateOf(false) }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    val uhd = com.oprawa.twitchhome.LocalUhdCatalog.current
-    // Keep the catalog measured at its browsing size. Reflowing text, rebuilding
-    // the lazy grid and resizing every poster on each animation tick is costly.
-    // Fit its existing layer to the space left by the menu, preserving aspect ratio.
-    Layout(
-        modifier = modifier.fillMaxSize().onFocusChanged { layoutHasFocus = it.hasFocus }.focusGroup(),
-        content = {
-            Box { rail(waitingForContent && windowFocused && !layoutHasFocus) }
-            Box { content() }
-        },
-    ) { children, bounds ->
-        val panel = children[0].measure(bounds.copy(minWidth = 0))
-        val pageWidth = (bounds.maxWidth - compactRailWidth.roundToPx()).coerceAtLeast(1)
-        val page = children[1].measure(Constraints.fixed(pageWidth, bounds.maxHeight))
-        val ratio = (bounds.maxWidth - panel.width).toFloat() / pageWidth
-        layout(bounds.maxWidth, bounds.maxHeight) {
-            panel.placeRelative(0, 0)
-            // Keep the UHD page render node mounted at both ends of a reversal.
-            // Switching placement modes here rebuilds it on the first and last tick.
-            if (ratio == 1f && !uhd) {
-                page.placeRelative(panel.width, 0)
-            } else {
-                val pivot = if (layoutDirection == LayoutDirection.Ltr) 0f else 1f
-                page.placeRelativeWithLayer(panel.width, 0) {
-                    transformOrigin = TransformOrigin(pivot, .5f)
-                    scaleX = ratio
-                    scaleY = ratio
-                }
+    val edge = remember { RailEdge() }
+    CompositionLocalProvider(LocalRailEdge provides edge) {
+        Box(modifier.fillMaxSize().onFocusChanged { layoutHasFocus = it.hasFocus }.focusGroup()) {
+            Box(Modifier.zIndex(1f)) { rail(waitingForContent && windowFocused && !layoutHasFocus) }
+            val start = if (channelPreview) expandedRailWidth else compactRailWidth
+            Box(Modifier.fillMaxSize().padding(start = start).clipToBounds()) {
+                val page = Modifier.fillMaxSize()
+                Box(if (fixedHero || channelPreview) page else page.slideWithMenu(fade = true)) { content() }
             }
         }
     }
@@ -130,6 +158,7 @@ fun NavigationRail(
     allowExpand: Boolean = true,
     animationsEnabled: Boolean = true,
     needsInitialFocus: Boolean = false,
+    onReturnToSelected: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxHeight()) {
     // Six destinations + Settings + spacing/divider; only show complete shortcut rows.
@@ -139,7 +168,12 @@ fun NavigationRail(
     val motion = rememberPreviewMotionEnabled(animationsEnabled)
     val openWidth = expandedRailWidth
     val width = animateDpAsState(if (expanded) openWidth else compactRailWidth,
-        animationSpec = if (motion) tween(192) else snap(), label = "navigation width")
+        animationSpec = if (motion) tween(260, easing = panelEasing) else snap(), label = "navigation width")
+    val sharedEdge = LocalRailEdge.current
+    DisposableEffect(sharedEdge, width) {
+        sharedEdge?.width = width
+        onDispose { if (sharedEdge?.width === width) sharedEdge.width = null }
+    }
     val labelsVisible by remember { derivedStateOf { width.value > compactRailWidth } }
     // Derive text opacity from the same edge that moves the catalog. A quick reversal
     // never starts a second transition, changes row bounds or delays accepting input.
@@ -147,7 +181,7 @@ fun NavigationRail(
         // The two text lines never overlap. Avoid one alpha texture per label.
         compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
         val progress = (width.value - compactRailWidth) / (openWidth - compactRailWidth)
-        alpha = ((progress - .15f) / .70f).coerceIn(0f, 1f)
+        alpha = ((progress - .12f) / .70f).coerceIn(0f, 1f)
     }
     var focusedKey by remember { mutableStateOf<String?>(null) }
     val channelsById = remember(following.channels, following.unknownStatusIds) {
@@ -196,12 +230,14 @@ fun NavigationRail(
             else focusChannel(channelIds[removedIndex.coerceAtMost(channelIds.lastIndex)])
         }
     }
-    Column(Modifier.layout { measurable, constraints ->
-        // Read animation progress during measurement; focus and subscription rows
-        // recompose only when their own state changes.
+    Column(Modifier.clipToBounds().layout { measurable, constraints ->
+        // Clip the fixed-size rows during expansion. Each row, label and avatar is
+        // measured once at the final width rather than at every animation tick.
         val pixels = width.value.roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
-        val panel = measurable.measure(constraints.copy(minWidth = pixels, maxWidth = pixels))
-        layout(panel.width, panel.height) { panel.placeRelative(0, 0) }
+        val full = (if (labelsVisible) openWidth else compactRailWidth).roundToPx()
+            .coerceIn(constraints.minWidth, constraints.maxWidth)
+        val panel = measurable.measure(constraints.copy(minWidth = full, maxWidth = full))
+        layout(pixels, panel.height) { panel.placeRelative(0, 0) }
     }.fillMaxHeight()
         .background(if (expanded) Color(0xFF131517) else Color(0xFF101113))
         .onFocusChanged {
@@ -230,10 +266,11 @@ fun NavigationRail(
         .focusGroup().padding(start = 13.dp, end = 13.dp, top = 24.dp, bottom = 23.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         entries.forEachIndexed { index, entry ->
-            RailRow(entry.label, entry.key == selected, labelsVisible, labelModifier,
+            RailRow(entry.label, entry.key == selected, labelsVisible, labelModifier = labelModifier,
                 modifier = Modifier.focusRequester(requesters.getValue(entry.key)),
                 onFocused = { focusedKey = entry.key; onChannelFocusChanged(null) },
                 onSelect = { onSelect(entry.key) },
+                onRight = onReturnToSelected?.takeIf { entry.key == selected },
                 onDirection = { direction ->
                     when {
                         direction == AndroidKeyEvent.KEYCODE_DPAD_UP && index == 0 -> true
@@ -257,7 +294,7 @@ fun NavigationRail(
                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 channels.forEachIndexed { index, channel ->
                     androidx.compose.runtime.key(channel.id) {
-                    RailRow(channel.name, selected == "live:${channel.id}", labelsVisible, labelModifier,
+                    RailRow(channel.name, selected == "live:${channel.id}", labelsVisible, labelModifier = labelModifier,
                         modifier = Modifier.focusRequester(requesters.getValue("live:${channel.id}")),
                         description = "${channel.name}, в эфире, ${viewerLabel(channel.viewers)}",
                         detail = when {
@@ -288,7 +325,7 @@ fun NavigationRail(
                 }
             }
         } else Spacer(Modifier.weight(1f))
-        RailRow("Настройки", selected == "settings", labelsVisible, labelModifier,
+        RailRow("Настройки", selected == "settings", labelsVisible, labelModifier = labelModifier,
             modifier = Modifier.focusRequester(requesters.getValue("settings")),
             onFocused = { focusedKey = "settings"; onChannelFocusChanged(null) },
             onSelect = { onSelect("settings") },
@@ -314,9 +351,10 @@ fun NavigationRail(
 }
 
 @Composable
-private fun RailRow(label: String, active: Boolean, labelsVisible: Boolean, labelModifier: Modifier, modifier: Modifier,
+private fun RailRow(label: String, active: Boolean, labelsVisible: Boolean, modifier: Modifier, labelModifier: Modifier,
     description: String = label, detail: String? = null, onFocused: () -> Unit,
     onPreview: (() -> Unit)? = null, onSelect: () -> Unit, onLongSelect: (() -> Unit)? = null,
+    onRight: (() -> Unit)? = null,
     onDirection: (Int) -> Boolean, icon: @Composable (Color) -> Unit) {
     var focused by remember { mutableStateOf(false) }
     var longActivated by remember { mutableStateOf(false) }
@@ -356,7 +394,11 @@ private fun RailRow(label: String, active: Boolean, labelsVisible: Boolean, labe
                         pressedKey = AndroidKeyEvent.KEYCODE_UNKNOWN
                         longActivated = false
                         if (!key.isCanceled) {
-                            if (onLongSelect != null && details) onLongSelect() else onSelect()
+                            when {
+                                key.keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT && onRight != null -> onRight()
+                                onLongSelect != null && details -> onLongSelect()
+                                else -> onSelect()
+                            }
                         }
                     }
                     true

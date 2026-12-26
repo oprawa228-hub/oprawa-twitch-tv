@@ -27,7 +27,9 @@ class PlaybackHistory(context: Context, identity: String = "guest") {
     }
 
     @Synchronized fun readSpeed(id: String): Float =
-        if (HistoryPolicy.validId(id)) VodPlaybackSpeed.sanitize(prefs.getFloat("vod_speed_$id", 1f)) else 1f
+        if (HistoryPolicy.validId(id)) VodPlaybackSpeed.sanitize(
+            runCatching { prefs.getFloat("vod_speed_$id", 1f) }.getOrDefault(1f)
+        ) else 1f
 
     @Synchronized fun saveSpeed(id: String, speed: Float) {
         if (!HistoryPolicy.validId(id) || speed !in VodPlaybackSpeed.options) return
@@ -40,18 +42,26 @@ class PlaybackHistory(context: Context, identity: String = "guest") {
         val raw = prefs.getString("positions", "[]").orEmpty()
         if (raw.length > 64_000) return@runCatching emptyList()
         val json = JSONArray(raw)
-        var result = emptyList<PlaybackPosition>()
+        val result = linkedMapOf<Pair<String, String>, PlaybackPosition>()
         for (index in 0 until json.length()) {
             val entry = json.optJSONObject(index) ?: continue
-            result = HistoryPolicy.save(result, entry.optString("kind"), entry.optString("id"), entry.optLong("positionMs", 0))
+            val id = entry.optString("id")
+            val kind = entry.optString("kind")
+            if (kind != "vod" && kind != "clip" || !HistoryPolicy.validId(id)) continue
+            val key = kind to id
+            result.remove(key)
+            val position = entry.optLong("positionMs", 0)
+            if (position > 0) result[key] = PlaybackPosition(kind, id, position)
+            if (result.size > HistoryPolicy.LIMIT) result.remove(result.keys.first())
         }
-        result
+        result.values.toList()
     }.getOrDefault(emptyList())
 }
 
 internal data class PlaybackPosition(val kind: String, val id: String, val positionMs: Long)
 
 internal object HistoryPolicy {
+    const val LIMIT = 100
     private val identifier = Regex("[A-Za-z0-9_-]{1,200}")
 
     fun validId(id: String): Boolean = identifier.matches(id)
@@ -59,7 +69,7 @@ internal object HistoryPolicy {
     fun save(current: List<PlaybackPosition>, kind: String, id: String, positionMs: Long): List<PlaybackPosition> {
         if (kind !in setOf("vod", "clip") || !validId(id)) return current
         val remaining = current.filterNot { it.kind == kind && it.id == id }
-        return if (positionMs <= 0) remaining else (remaining + PlaybackPosition(kind, id, positionMs)).takeLast(100)
+        return if (positionMs <= 0) remaining else (remaining + PlaybackPosition(kind, id, positionMs)).takeLast(LIMIT)
     }
 }
 

@@ -140,7 +140,7 @@ class TvNavigationTest {
         openSettings()
         openEditorPage("Плеер")
         focusDescription("Пропуск рекламы")
-        val notice = By.text("Эфир продолжится автоматически")
+        val notice = By.text("Рекламная пауза")
         assertTrue(device.awaitNode(notice, 3_000, present = initial.skipCommercials))
         if (initial.skipCommercials) device.pressDPadLeft() else device.pressDPadRight()
         awaitStableFocus()

@@ -1,8 +1,12 @@
 package com.oprawa.twitchhome
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.mutableStateOf
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -21,8 +25,12 @@ import com.oprawa.twitchhome.data.LiveSourceResolver
 import kotlinx.coroutines.runBlocking
 import com.oprawa.twitchhome.playback.PlaybackSession
 import com.oprawa.twitchhome.playback.LiveBreakPlayback
+import com.oprawa.twitchhome.playback.LiveWait
 import com.oprawa.twitchhome.playback.PlaybackStatus
 import com.oprawa.twitchhome.settings.AppSettings
+import com.oprawa.twitchhome.settings.ChatMode
+import com.oprawa.twitchhome.settings.ChatPosition
+import com.oprawa.twitchhome.settings.OverlaySize
 import com.oprawa.twitchhome.ui.PlayerScreen
 import com.oprawa.twitchhome.ui.buildCatalogPreviewPlayer
 import com.oprawa.twitchhome.ui.TwitchTheme
@@ -112,6 +120,16 @@ class LiveCommercialTest {
 
     @Test fun prerollWaitsWithoutFetchingAnyAdAndJoinsTheFirstLiveSegment() = runSession { session, data ->
         waitFor(session, "preroll") { it.state.value.waitingForLive }
+        onMain {
+            val monitor = LiveBreakPlayback()
+            assertTrue(monitor.update(session.player))
+            val now = SystemClock.elapsedRealtime()
+            assertEquals(LiveWait.COMMERCIAL, monitor.reason(now))
+            // A stalled playlist must not be presented as an endless commercial.
+            assertEquals(LiveWait.STALLED, monitor.reason(now + 46_000))
+            monitor.reset()
+            assertNull(monitor.reason(now))
+        }
         assertEquals(0, data.adLoads.get())
         assertEquals(0, data.liveLoads.get())
         data.hasLive.set(true)
@@ -159,15 +177,18 @@ class LiveCommercialTest {
                     } }
                 }
                 waitFor(session, "midroll at live edge") { it.state.value.waitingForLive }
-                assertTrue(device.awaitNode(By.text("Перерыв"), 5_000))
-                assertTrue(device.hasObject(By.text("Эфир продолжится автоматически")))
+                assertTrue(device.awaitNode(By.text("Рекламная пауза"), 5_000))
+                assertEquals(1, device.findObjects(By.text("Рекламная пауза")).size)
+                assertFalse(device.hasObject(By.text("Эфир продолжится автоматически")))
                 assertFalse(device.hasObject(By.text("В эфире")))
                 data.breakChunks.set(10)
                 waitFor(session, "advance through empty window") {
                     it.player.currentPosition >= 14_000 && it.state.value.waitingForLive
                 }
                 device.pressDPadCenter()
-                assertTrue(device.awaitNode(By.text("Эфир на паузе"), 5_000))
+                assertTrue(device.awaitNode(By.desc("К эфиру"), 5_000))
+                assertTrue(device.hasObject(By.text("Пауза")))
+                assertFalse(device.hasObject(By.text("Рекламная пауза")))
                 data.hasLive.set(true)
                 waitFor(session, "program available during pause") { it.player.duration >= 28_000 }
                 onMain { assertFalse(session.player.playWhenReady) }
@@ -176,11 +197,104 @@ class LiveCommercialTest {
                     it.player.isPlaying && it.player.currentPosition >= 22_000 && !it.state.value.waitingForLive
                 }
                 assertTrue(device.awaitNode(By.text("В эфире"), 4_000))
-                assertFalse(device.hasObject(By.text("Перерыв")))
+                assertFalse(device.hasObject(By.text("Рекламная пауза")))
+                assertFalse(device.hasObject(By.text("Возврат в эфир")))
                 assertEquals(0, data.adLoads.get())
                 assertEquals(1, data.masterLoads.get())
             }
         }
+
+    @Test fun hiddenHudWaitUsesTheFreeCornerAndClearsWithoutChangingFocusOrPausing() =
+        runSession(initialChunks = 10) { session, data ->
+            val device = UiDevice.getInstance(instrumentation)
+            val profile = mutableStateOf(AppSettings(controlsSeconds = 1, animationsEnabled = false,
+                overlaySize = OverlaySize.TALL, chatPosition = ChatPosition.TOP_RIGHT))
+            val notice = By.text("Рекламная пауза")
+            ActivityScenario.launch(CatalogFocusHostActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent { TwitchTheme {
+                        PlayerScreen(session, "Эфир", "", onBack = {}, settings = profile.value,
+                            chatContent = { BasicText("Сообщения") })
+                    } }
+                }
+                waitFor(session, "commercial") { it.state.value.liveWait == LiveWait.COMMERCIAL }
+                assertTrue(device.awaitNode(notice, 5_000))
+                assertTrue(device.awaitNode(By.desc("Пауза"), 5_000, present = false))
+                fun checkCorner(right: Boolean) {
+                    // IdleSync can return before the next Compose frame and its accessibility pass.
+                    val deadline = SystemClock.elapsedRealtime() + 3_000
+                    do {
+                        refreshAccessibility()
+                        val bounds = device.findObjects(notice).singleOrNull()?.visibleBounds
+                        val inCorner = bounds != null && bounds.top > device.displayHeight * .8 &&
+                            (if (right) bounds.left > device.displayWidth / 2 else bounds.right < device.displayWidth / 2)
+                        if (inCorner && device.hasObject(By.text("Сообщения"))) break
+                        if (SystemClock.elapsedRealtime() >= deadline) fail("Missing corner, right=$right, bounds=$bounds")
+                        SystemClock.sleep(60)
+                    } while (true)
+                    assertFalse(device.hasObject(By.text("Эфир продолжится автоматически")))
+                    assertFalse(device.hasObject(By.text("Буферизация…")))
+                    assertTrue(session.state.value.playWhenReady)
+                }
+                checkCorner(right = false)
+                onMain { profile.value = profile.value.copy(chatPosition = ChatPosition.BOTTOM_LEFT) }
+                checkCorner(right = true)
+                onMain { profile.value = profile.value.copy(chatMode = ChatMode.THEATER) }
+                checkCorner(right = false)
+                data.hasLive.set(true)
+                waitFor(session, "automatic return") { it.player.isPlaying && it.state.value.liveWait == null }
+                assertTrue(device.awaitNode(notice, 3_000, present = false))
+                assertFalse(device.hasObject(By.text("Возврат в эфир")))
+                assertFalse(device.hasObject(By.desc("Пауза")))
+                device.pressDPadCenter()
+                assertTrue(device.awaitNode(By.desc("Пауза").focused(true), 3_000))
+                assertTrue(session.state.value.playWhenReady)
+                assertEquals(0, data.adLoads.get())
+                assertEquals(1, data.masterLoads.get())
+            }
+        }
+
+    @Test fun midrollKeepsTheRenderedSurfaceInsteadOfCoveringItWithArtwork() {
+        val device = UiDevice.getInstance(instrumentation)
+        ActivityScenario.launch(CatalogFocusHostActivity::class.java).use { scenario ->
+            runSession(midroll = true, introChunks = 3) { session, data ->
+                scenario.onActivity { activity ->
+                    activity.setContent { TwitchTheme {
+                        PlayerScreen(session, "Эфир", "", onBack = {},
+                            settings = AppSettings(controlsSeconds = 1, animationsEnabled = false))
+                    } }
+                }
+                // Compare on the same display. YUV range conversion differs by decoder.
+                // All three fixture segments render the same solid violet frame.
+                fun surface(): IntArray {
+                    assertEquals(instrumentation.targetContext.packageName, device.currentPackageName)
+                    val frame = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    val rgb = frame.copy(Bitmap.Config.ARGB_8888, false)
+                    try {
+                        return IntArray(5) { rgb.getPixel(rgb.width * (it + 3) / 10, rgb.height / 2) }
+                    } finally {
+                        rgb.recycle()
+                        frame.recycle()
+                    }
+                }
+                waitFor(session, "first frame before the break") {
+                    it.state.value.firstFrameMs != null && it.player.isPlaying && it.player.currentPosition >= 1_600
+                }
+                assertTrue(device.awaitNode(By.desc("Пауза"), 3_000, present = false))
+                val before = surface()
+                assertTrue(before.all { Color.blue(it) > Color.red(it) + 12 && Color.red(it) > Color.green(it) })
+                assertFalse(session.state.value.waitingForLive)
+                waitFor(session, "break after video") { it.state.value.liveWait == LiveWait.COMMERCIAL }
+                assertTrue(device.awaitNode(By.text("Рекламная пауза"), 5_000))
+                assertArrayEquals("The center of the video was covered during the break", before, surface())
+                data.hasLive.set(true)
+                waitFor(session, "resume from midroll") { it.player.isPlaying && it.player.currentPosition >= 12_000 }
+                assertTrue(device.awaitNode(By.text("Рекламная пауза"), 3_000, present = false))
+                assertEquals(0, data.adLoads.get())
+                assertEquals(1, data.masterLoads.get())
+            }
+        }
+    }
 
     @Test fun completePrerollPublishedUpFrontDoesNotRetryTheWholeBreak() =
         runSession(initialChunks = 8) { session, data ->
@@ -269,7 +383,8 @@ class LiveCommercialTest {
         val live = LiveSource("https://fixture.invalid/master.m3u8") { SystemClock.elapsedRealtime() }
         openWithIndex(live, data) { session ->
             waitFor(session, "first batch") {
-                it.state.value.waitingForLive && it.player.currentPosition >= 6_000 && it.player.duration == 10_000L
+                it.state.value.liveWait == LiveWait.REJOINING && it.player.currentPosition >= 6_000 &&
+                    it.player.duration == 10_000L
             }
             onMain { assertFalse(session.player.isPlaying); session.pause() }
             waitFor(session, "next reload") { it.player.duration >= 12_000L }
@@ -311,9 +426,9 @@ class LiveCommercialTest {
     }
 
     private fun runSession(enabled: Boolean = true, live: Boolean = true, midroll: Boolean = false,
-        available: Boolean = false, timedOnly: Boolean = false, initialChunks: Int = 3,
+        available: Boolean = false, timedOnly: Boolean = false, initialChunks: Int = 3, introChunks: Int = 1,
         block: (PlaybackSession, BreakSource) -> Unit) {
-        val source = BreakSource(midroll, timedOnly, available)
+        val source = BreakSource(midroll, timedOnly, available, introChunks = introChunks)
         source.breakChunks.set(initialChunks)
         lateinit var session: PlaybackSession
         onMain {
@@ -324,7 +439,7 @@ class LiveCommercialTest {
     }
 
     private inner class BreakSource(val midroll: Boolean, val timedOnly: Boolean, available: Boolean,
-        val shortReturn: Boolean = false, val growing: Boolean = false) : DataSource.Factory {
+        val shortReturn: Boolean = false, val growing: Boolean = false, val introChunks: Int = 1) : DataSource.Factory {
         val hasLive = AtomicBoolean(available)
         val breakChunks = AtomicInteger(3)
         val masterLoads = AtomicInteger()
@@ -341,12 +456,14 @@ class LiveCommercialTest {
             appendLine("#EXT-X-MEDIA-SEQUENCE:0")
             appendLine("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES")
             appendLine("#EXT-X-PROGRAM-DATE-TIME:2026-04-04T00:00:00Z")
-            val start = if (midroll) "02" else "00"
+            val start = if (midroll) (introChunks * 2).toString().padStart(2, '0') else "00"
             val count = breakChunks.get()
             appendLine("""#EXT-X-DATERANGE:ID="break",CLASS="twitch-stitched-ad",START-DATE="2026-04-04T00:00:${start}Z",DURATION=${count * 2}""")
             if (midroll) {
-                appendLine("#EXTINF:2.0,live")
-                appendLine("program0.ts")
+                repeat(introChunks) {
+                    appendLine("#EXTINF:2.0,live")
+                    appendLine("program$it.ts")
+                }
                 appendLine("#EXT-X-DISCONTINUITY")
             }
             repeat(count) {

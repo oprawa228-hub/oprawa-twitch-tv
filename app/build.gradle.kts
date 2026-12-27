@@ -13,8 +13,8 @@ android {
         applicationId = "com.oprawa.twitchhome"
         minSdk = 23
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.8.0"
+        versionCode = 16
+        versionName = "1.8.1"
         buildConfigField("String", "TWITCH_CLIENT_ID", "\"$publicClient\"")
         buildConfigField("String", "LEGACY_TV_CLIENT_ID", "\"\"")
         manifestPlaceholders["appLabel"] = "Twitch · Oprawa TV"

@@ -74,11 +74,12 @@ data class PlaybackState(
     val droppedFrames: Int = 0,
     val playbackSpeed: Float = 1f,
     val vodAccess: VodAccess? = null,
-    val waitingForLive: Boolean = false,
+    val liveWait: LiveWait? = null,
     val canCatchUp: Boolean = false,
     val liveUrlRejected: Boolean = false,
 ) {
     val showPauseAction: Boolean get() = playWhenReady && status != PlaybackStatus.Ended
+    val waitingForLive: Boolean get() = liveWait != null
 }
 
 /** One owner per viewing session. All public operations run on the Android main thread. */
@@ -249,7 +250,7 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
                 vodAccessFailure(mutableState.value.mediaId, it.responseCode, it.responseBody)
             }
             mutableState.value = mutableState.value.copy(status = PlaybackStatus.Error,
-                isPlaying = false, error = message, vodAccess = access, waitingForLive = false,
+                isPlaying = false, error = message, vodAccess = access, liveWait = null,
                 liveUrlRejected = httpFailure != null && liveLinkRecovery.claim(mutableState.value.isLive,
                     shouldRenewLiveLink(httpFailure.responseCode, httpFailure.responseBody),
                     !backgrounded && !released, failedItem != null))
@@ -604,7 +605,7 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
         val terminalError = player.playerError != null
         health.suspendSampling()
         mutableState.value = mutableState.value.copy(status = PlaybackStatus.Buffering,
-            isPlaying = false, error = null, waitingForLive = false)
+            isPlaying = false, error = null, liveWait = null)
         sourceRecoveryJob?.cancel()
         pendingSourceRecoveryItem = item
         sourceRecoveryJob = scope.launch {
@@ -702,7 +703,7 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
                 }
                 player.stop()
                 mutableState.value = mutableState.value.copy(status = PlaybackStatus.Error,
-                    isPlaying = false, error = "Видео не загружается. Проверьте сеть и повторите.")
+                    isPlaying = false, liveWait = null, error = "Видео не загружается. Проверьте сеть и повторите.")
                 metrics.finish(now)
                 return
             }
@@ -718,7 +719,8 @@ class PlaybackSession internal constructor(context: Context, dataSourceFactory: 
         }
         metrics.onState(status, player.playWhenReady, !backgrounded, SystemClock.elapsedRealtime())
         mutableState.value = previous.copy(status = status, isPlaying = player.isPlaying,
-            waitingForLive = waiting && status != PlaybackStatus.Error,
+            liveWait = if (waiting && status != PlaybackStatus.Error && !liveFinished)
+                liveBreak.reason(SystemClock.elapsedRealtime()) else null,
             canCatchUp = previous.isLive && !waiting && player.playWhenReady &&
                 status == PlaybackStatus.Ready && player.duration - player.currentPosition >= 7_000L &&
                 PlaybackPolicy.offerCatchUp(player.currentPosition, availableLiveEdge(), previous.canCatchUp),

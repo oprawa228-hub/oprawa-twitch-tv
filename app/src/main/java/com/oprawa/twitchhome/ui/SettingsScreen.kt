@@ -71,6 +71,7 @@ import androidx.tv.material3.Text
 import com.oprawa.twitchhome.chat.ChatMessage
 import com.oprawa.twitchhome.BuildConfig
 import com.oprawa.twitchhome.data.Channel
+import com.oprawa.twitchhome.playback.LiveWait
 import com.oprawa.twitchhome.settings.AppSettings
 import com.oprawa.twitchhome.settings.ChatMode
 import com.oprawa.twitchhome.settings.ClockPlacement
@@ -161,8 +162,10 @@ fun SettingsScreen(
                             }
                             if (settings.skipCommercials) {
                                 val width = if (profile.theaterEnabled) 1f - ChatLayout.theaterWidthFraction else 1f
-                                Box(Modifier.fillMaxWidth(width).align(Alignment.CenterStart),
-                                    contentAlignment = Alignment.Center) { BreakNotice() }
+                                val motion = rememberPreviewMotionEnabled(profile.animationsEnabled)
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(width).align(Alignment.CenterStart)) {
+                                    CornerLiveWait(profile.copy(animationsEnabled = motion), LiveWait.COMMERCIAL)
+                                }
                             }
                         }
                         SettingsPreviewTarget.NOTIFICATIONS -> NotificationSettingsPreview(settings)
@@ -204,7 +207,7 @@ private fun previewDescription(target: SettingsPreviewTarget, key: String?, s: A
         SettingsPreviewTarget.ANIMATIONS -> Description("Анимации", enabledLabel(s.animationsEnabled),
             "Посмотрите, как появляются сообщения в чате. Без анимаций пример останется неподвижным.")
         SettingsPreviewTarget.BREAKS -> Description("Пропуск рекламы", enabledLabel(s.skipCommercials),
-            if (s.skipCommercials) "Пропускаем отмеченные Twitch вставки. Если продолжения ещё нет, подождём без звука и вернёмся в эфир автоматически."
+            if (s.skipCommercials) "Пропускаем рекламу с меткой Twitch. Если видео ещё нет, появится «Рекламная пауза». Эфир вернётся сам."
             else "В эфире и предпросмотре показываем все вставки Twitch со звуком, если он включён.")
         SettingsPreviewTarget.CLOCK -> Description("Часы", if (s.showClock) clockStyleLabel(s.clockStyle) else "Скрыты",
             when {

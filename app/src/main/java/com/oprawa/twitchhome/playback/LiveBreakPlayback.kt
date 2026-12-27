@@ -9,6 +9,9 @@ import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import com.oprawa.twitchhome.data.LiveSource
 
+/** Program bytes can already be present while Media3 is filling its safety buffer. */
+enum class LiveWait { COMMERCIAL, REJOINING, STALLED }
+
 /** Main-thread controller shared by the preview and the full-screen owner. */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class LiveBreakPlayback {
@@ -21,6 +24,13 @@ internal class LiveBreakPlayback {
     @Volatile private var reserveUntilMs = 0L
     var waiting = false
         private set
+
+    fun reason(nowMs: Long): LiveWait? = when {
+        !waiting -> null
+        nowMs < joiningUntilMs -> LiveWait.REJOINING
+        progressing(nowMs) -> LiveWait.COMMERCIAL
+        else -> LiveWait.STALLED
+    }
 
     fun reset() {
         startedMs = null
@@ -105,8 +115,8 @@ internal class LiveBreakPlayback {
                 player.bufferedPosition > next.relativeStartTimeUs / 1_000) index++
         }
         if (index < 0 || !segments[index].isCommercialGap()) {
-            // Keep the existing cover during the short buffer after a jump. Never
-            // extend the progress timeout on this path or cover actual playback.
+            // Report the short buffer separately from the break. Never extend the
+            // progress timeout on this path or cover a rendered program frame.
             if (waiting && player.playWhenReady && player.playbackState == Player.STATE_BUFFERING &&
                 now < joiningUntilMs) return true
             if (waiting) Log.i("TwitchPlayback", "break_waiting=0")
@@ -118,7 +128,7 @@ internal class LiveBreakPlayback {
         val targetMs = next?.let { (segments[it].relativeStartTimeUs + 999) / 1_000 }
         // Twitch can publish 4 s of program before a 5 s reload. A jump immediately
         // after the pod would play those frames, then rebuffer. Keep the same first
-        // program segment, but cover the shortfall once, including a jitter margin.
+        // program segment, but allow for the shortfall once, including a jitter margin.
         // No changes to the polling rate, low-latency, complete or buffered windows.
         val shortfallMs = if (next != null && targetMs != null && !playlist.hasEndTag &&
             playlist.partTargetDurationUs == C.TIME_UNSET && playlist.trailingParts.isEmpty() &&
@@ -146,6 +156,8 @@ internal class LiveBreakPlayback {
             }
             return waiting && now < joiningUntilMs && !player.isPlaying
         }
+        // A new commercial tail may follow immediately after a very short return.
+        joiningUntilMs = 0L
         val sequence = playlist.mediaSequence + segments.size
         if (sequence != latestSequence) {
             latestSequence = sequence

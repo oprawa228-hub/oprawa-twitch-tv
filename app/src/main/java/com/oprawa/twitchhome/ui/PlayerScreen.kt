@@ -4,7 +4,11 @@ import android.view.KeyEvent as AndroidKeyEvent
 import android.view.ViewConfiguration
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -13,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -64,6 +69,8 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onLongClick as semanticLongClick
 import androidx.compose.ui.semantics.onClick
@@ -85,11 +92,13 @@ import androidx.media3.ui.compose.state.rememberPresentationState
 import androidx.tv.material3.Text
 import com.oprawa.twitchhome.data.VodPlaybackSpeed
 import com.oprawa.twitchhome.data.VodStoryboard
+import com.oprawa.twitchhome.playback.LiveWait
 import com.oprawa.twitchhome.playback.PlaybackSession
 import com.oprawa.twitchhome.playback.PlaybackState
 import com.oprawa.twitchhome.playback.PlaybackStatus
 import com.oprawa.twitchhome.settings.AppSettings
 import com.oprawa.twitchhome.settings.ChatMode
+import com.oprawa.twitchhome.settings.ChatPosition
 import com.oprawa.twitchhome.settings.ClockPlacement
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -383,8 +392,22 @@ fun PlayerScreen(
                     contentAlignment = Alignment.Center) {
                     ContentFrame(player = session.player, modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit)
-                    if (state.waitingForLive || (state.firstFrameMs == null && state.status == PlaybackStatus.Buffering && posterUrl.isNotBlank())) {
+                    // The stream's poster may be minutes old. Once the decoder has
+                    // produced video, leave the surface and its last frame in place.
+                    if (state.firstFrameMs == null && (state.waitingForLive ||
+                        (state.status == PlaybackStatus.Buffering && posterUrl.isNotBlank()))) {
                         PlaybackArtwork(posterUrl, Modifier.matchParentSize())
+                    }
+                    val wait = state.liveWait
+                    if (wait != null && !showResult) {
+                        // Keep this delay across HUD toggles and changes of wait reason.
+                        // Nothing should flash for a gap we can cross immediately.
+                        var visible by remember(session, state.mediaId) { mutableStateOf(false) }
+                        LaunchedEffect(session, state.mediaId) { delay(500); visible = true }
+                        if (!hudChromeVisible && (!state.playWhenReady || visible)) {
+                            CornerLiveWait(effectiveSettings, wait,
+                                playing = state.playWhenReady, overlayChat = showChat && !theater)
+                        }
                     }
                 }
                 if (panelOpen) {
@@ -446,12 +469,9 @@ fun PlayerScreen(
                 }
             }
 
-            if (state.waitingForLive && !showResult) {
-                BreakNotice(Modifier.align(Alignment.Center).zIndex(2f), paused = !state.playWhenReady)
-            } else if (state.status == PlaybackStatus.Buffering && state.firstFrameMs == null) {
-                ConnectingLabel(Modifier.align(Alignment.Center).zIndex(2f))
-            } else if (state.status == PlaybackStatus.Buffering && state.playWhenReady && !seek.active) {
-                RebufferLabel(Modifier.align(Alignment.Center).zIndex(2f))
+            if (!state.waitingForLive && state.status == PlaybackStatus.Buffering && state.playWhenReady) {
+                if (state.firstFrameMs == null) ConnectingLabel(Modifier.align(Alignment.Center).zIndex(2f))
+                else if (!seek.active) RebufferLabel(Modifier.align(Alignment.Center).zIndex(2f))
             }
 
             if (showResult && !panelOpen) {
@@ -497,7 +517,8 @@ fun PlayerScreen(
                             fontWeight=FontWeight.Bold, lineHeight=32.sp, maxLines=2,
                             overflow=TextOverflow.Ellipsis, modifier=Modifier.padding(top=7.dp))
                     }
-                    if (state.isLive) LiveProgress(viewers, state.showPauseAction, onBreak = state.waitingForLive,
+                    if (state.isLive) LiveProgress(viewers, state.showPauseAction, liveWait = state.liveWait,
+                        motion = effectiveSettings.animationsEnabled,
                         showCatchUp = state.canCatchUp || timelineFocused,
                         badgeModifier = Modifier.focusRequester(timelineFocus).focusProperties { down = pauseFocus }
                             .onFocusChanged { timelineFocused = it.isFocused },
@@ -762,13 +783,36 @@ private fun RebufferLabel(modifier: Modifier) {
 }
 
 @Composable
-internal fun BreakNotice(modifier: Modifier = Modifier, paused: Boolean = false) {
-    Row(modifier.background(TvColors.Surface.copy(alpha = .94f), TvShapes.Control)
-        .padding(horizontal = 17.dp, vertical = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
-        TwitchMark(25.dp, description = null)
-        Text(if (paused) "Эфир на паузе" else "Эфир продолжится автоматически",
-            color = TvColors.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+internal fun BoxScope.CornerLiveWait(settings: AppSettings, reason: LiveWait, playing: Boolean = true,
+    overlayChat: Boolean = settings.overlayEnabled) {
+    val leftChat = overlayChat && (settings.chatPosition == ChatPosition.TOP_LEFT ||
+        settings.chatPosition == ChatPosition.BOTTOM_LEFT)
+    LiveWaitBadge(reason, playing, settings.animationsEnabled,
+        Modifier.align(if (leftChat) Alignment.BottomEnd else Alignment.BottomStart)
+            .padding(horizontal = 28.dp, vertical = 24.dp))
+}
+
+@Composable
+private fun LiveWaitBadge(reason: LiveWait, playing: Boolean, motion: Boolean, modifier: Modifier = Modifier) {
+    val label = when {
+        !playing -> "Пауза"
+        reason == LiveWait.COMMERCIAL -> "Рекламная пауза"
+        reason == LiveWait.REJOINING -> "Возврат в эфир"
+        else -> "Ожидание данных"
+    }
+    Row(modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        .background(Color(0xED1A1921), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (playing) {
+            val pulse = if (motion) rememberInfiniteTransition(label = "liveWait").animateFloat(
+                initialValue = 1f, targetValue = .45f,
+                animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse), label = "liveWaitDot")
+            else null
+            // Read only in draw. No per-frame recomposition of the video, text or chat.
+            Canvas(Modifier.size(7.dp)) { drawCircle(Color(0xFFBD94FF), alpha = pulse?.value ?: 1f) }
+        }
+        Text(label, color = Color.White, fontSize = 14.sp, lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -782,15 +826,16 @@ internal fun Modifier.playbackShade(): Modifier = background(Brush.verticalGradi
 
 @Composable
 internal fun LiveProgress(viewers: Int?, playing: Boolean, modifier: Modifier = Modifier, showCatchUp: Boolean = false,
-    onBreak: Boolean = false, badgeModifier: Modifier = Modifier, onCatchUp: () -> Unit = {}) {
+    liveWait: LiveWait? = null, motion: Boolean = false, badgeModifier: Modifier = Modifier, onCatchUp: () -> Unit = {}) {
     // A sliding HLS window position is not the stream's age and cannot be used as a clock.
     Row(modifier.fillMaxWidth().heightIn(min=32.dp), horizontalArrangement=Arrangement.spacedBy(12.dp),
         verticalAlignment=Alignment.CenterVertically) {
         if (showCatchUp) PlayerAction("К эфиру", modifier = badgeModifier, active = true, onClick = onCatchUp)
-        else Text(when { !playing -> "Пауза"; onBreak -> "Перерыв"; else -> "В эфире" },
+        else if (liveWait != null) LiveWaitBadge(liveWait, playing, motion)
+        else Text(if (playing) "В эфире" else "Пауза",
             color=Color.White, fontSize=13.sp,
             lineHeight=17.sp, fontWeight=FontWeight.Bold,
-            modifier=Modifier.background(if (playing && !onBreak) Color(0xFFC3223C) else Color(0xFF414149), CircleShape)
+            modifier=Modifier.background(if (playing) Color(0xFFC3223C) else Color(0xFF414149), CircleShape)
                 .padding(horizontal=10.dp, vertical=3.dp))
         Canvas(Modifier.weight(1f).height(24.dp)) {
             val edge = Offset(size.width-6.dp.toPx(), size.height/2)
